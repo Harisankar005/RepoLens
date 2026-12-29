@@ -4,19 +4,21 @@
 
 [![CI](https://github.com/Harisankar005/RepoLens/actions/workflows/ci.yml/badge.svg)](https://github.com/Harisankar005/RepoLens/actions/workflows/ci.yml)
 
-**Current Status:** **Phase 1 — Project Foundation (Verified)** (monorepo structure, FastAPI liveness/readiness API, React + TypeScript + Tailwind shell, live Dockerized PostgreSQL/`pgvector` + Redis verification, cross-stack Playwright E2E, CI, and test scaffolding).
+**Current Status:** **Phase 2 — Repository Ingestion & AST Indexing Engine (Implemented & Verified)** (PostgreSQL schema + Alembic migrations, SSRF-hardened shallow Git cloner, Tree-sitter AST parser/chunker for Python/JS/TS/TSX/Go + deterministic text fallback, Redis Streams asynchronous worker, REST API, React repository dashboard, and reproducible benchmarks).
 
 ---
 
-## Core Capabilities (Planned Across Phases)
+## Core Capabilities
 
-- **Repository Ingestion & Incremental Sync:** Shallow git cloning, SHA-256 content-addressable blob hashing, and commit-diff delta re-indexing.
-- **AST-Aware Code Indexing:** Language-accurate structural chunking via **Tree-sitter** (preserving functions, classes, methods, docstrings, and import scopes).
-- **Hybrid Retrieval:** Dense vector similarity (**pgvector** HNSW) fused with PostgreSQL full-text / trigram lexical search (`tsvector` + `pg_trgm`) via Reciprocal Rank Fusion (RRF).
-- **Citation-Backed RAG:** **Gemini**-powered synthesis constrained to verified symbol and line-range spans.
-- **Dependency Graph Visualization:** Extracted import/call graphs rendered interactively in the web UI.
+- **Phase 1 — Foundation & Observability (Implemented):** FastAPI control plane with structured JSON logging, request correlation IDs, secret-safe `pydantic-settings`, fail-closed `/ready` probes (`pgvector` + `pg_trgm` + Redis), and accessible React + Tailwind UI.
+- **Phase 2 — Repository Ingestion & AST Indexing (Implemented):**
+  - Canonical HTTPS GitHub URL & Git ref validation with SSRF/DNS-rebinding guards (`network_guard.py`), isolated shallow clones (`--depth 1`, no hooks/submodules/LFS/redirects), and guaranteed workspace cleanup.
+  - Multi-language **Tree-sitter** (`0.24.0`) AST parser & deterministic structural chunker supporting **Python**, **JavaScript**, **TypeScript**, **TSX**, and **Go**, plus deterministic line-bounded fallback chunking for textual/config files.
+  - Separate **Redis Streams** asynchronous worker with PostgreSQL authoritative job state, atomic claiming (`FOR UPDATE SKIP LOCKED`), stale-job recovery, DB-to-Redis reconciliation, cooperative cancellation, and immutable snapshot publication.
+  - React dashboard for submitting GitHub repositories, monitoring live indexing stages, inspecting language distribution, and exploring indexed files and AST symbols.
+- **Phases 3–5 (Planned):** Gemini embeddings + RRF hybrid retrieval & citation-backed RAG (Phase 3), dependency graph extraction & visualization (Phase 4), and incremental commit-diff indexing + webhooks (Phase 5).
 
-See [ROADMAP.md](./ROADMAP.md) for phase breakdown and [ARCHITECTURE.md](./ARCHITECTURE.md) for system design and trade-offs.
+See [ROADMAP.md](./ROADMAP.md) for phase breakdown, [ARCHITECTURE.md](./ARCHITECTURE.md) for system design and ADRs, and [benchmarks/README.md](./benchmarks/README.md) for measured Phase 2 benchmark results.
 
 ---
 
@@ -24,15 +26,22 @@ See [ROADMAP.md](./ROADMAP.md) for phase breakdown and [ARCHITECTURE.md](./ARCHI
 
 ```text
 repolens/
-├── backend/          # FastAPI API service, config, logging, Postgres/Redis probes, Pytest suite
-├── frontend/         # React + TypeScript + Tailwind CSS UI shell, Vitest unit tests
-├── infrastructure/   # Docker Compose stacks (full & infra-only) and PostgreSQL init SQL
-├── tests/            # Cross-stack Playwright E2E test suite
-├── benchmarks/       # Evaluation methodology & fixture placeholders (no fabricated results)
-├── .github/          # GitHub Actions CI pipeline
-├── ARCHITECTURE.md   # System architecture, data flow, and ADRs
-├── ROADMAP.md        # Phased delivery plan (Phase 1 complete, Phase 2+ planned)
-└── AGENTS.md         # Engineering & AI agent collaboration conventions
+├── backend/
+│   ├── alembic/             # Alembic migration environment & 0001_phase2_indexing_schema.py
+│   ├── src/repolens_api/
+│   │   ├── api/             # FastAPI routes (/health, /ready, /api/v1/system, repositories, jobs)
+│   │   ├── core/            # Pydantic Settings, structured JSON logging, domain exceptions
+│   │   ├── db/              # SQLAlchemy 2.0 ORM models, session bridge, repository_store
+│   │   ├── indexing/        # Language detection, Tree-sitter AST parser, deterministic chunker
+│   │   ├── ingestion/       # GitHub URL/ref validator, SSRF guard, file filter, shallow cloner
+│   │   ├── infrastructure/  # Postgres/pgvector and Redis readiness probes
+│   │   └── worker/          # Redis Streams queue, 9-stage pipeline, resilient worker runner
+│   └── tests/               # Unit tests and live PostgreSQL + Redis integration tests
+├── frontend/                # React 19 + TypeScript + Tailwind CSS dashboard & Vitest tests
+├── infrastructure/          # Docker Compose stacks (full w/ worker & infra-only) + Postgres init
+├── tests/                   # Cross-stack Playwright E2E tests + controlled E2E worker
+├── benchmarks/              # Reproducible Phase 2 benchmark runner and published JSON/CSV results
+└── .github/workflows/ci.yml # CI pipeline (lint, typecheck, unit, integration, E2E, compose)
 ```
 
 ---
@@ -43,7 +52,8 @@ repolens/
 
 - **Python** 3.12+ (recommended package manager: [`uv`](https://docs.astral.sh/uv/))
 - **Node.js** 22+ and `npm`
-- **Docker** and **Docker Compose** (for PostgreSQL with `pgvector` and Redis)
+- **Git** CLI installed on `PATH` (used by the indexing worker for isolated shallow clones)
+- **Docker** and **Docker Compose** (for PostgreSQL 16 + `pgvector` and Redis 7)
 
 ### 1. Configure Environment
 
@@ -51,35 +61,52 @@ repolens/
 cp .env.example .env
 ```
 
-Review `.env` and adjust credentials if needed. Never commit `.env` or API keys.
+Review `.env` and adjust credentials or indexing limits if needed. Never commit `.env` or API keys.
 
-### 2. Start Infrastructure (PostgreSQL + pgvector & Redis)
+### 2. Start Infrastructure & Run Migrations
 
 ```bash
 docker compose -f infrastructure/docker-compose.dev.yml up -d
-```
-
-Or bring up the entire containerized stack (Postgres, Redis, Backend, Frontend):
-
-```bash
-docker compose -f infrastructure/docker-compose.yml up --build
-```
-
-### 3. Run the Backend Locally
-
-```bash
 cd backend
 uv venv
 # Windows PowerShell: .venv\Scripts\Activate.ps1
 # macOS/Linux: source .venv/bin/activate
 uv pip install -e ".[dev]"
+alembic upgrade head
+```
+
+Or bring up the entire containerized stack (`postgres`, `redis`, `backend` with auto-migration, `worker`, `frontend`):
+
+```bash
+docker compose -f infrastructure/docker-compose.yml up --build
+```
+
+### 3. Run the Backend API & Indexing Worker Locally
+
+Terminal 1 (FastAPI control plane):
+
+```bash
+cd backend
 uvicorn repolens_api.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Verify endpoints:
-- `GET http://localhost:8000/health` — Process liveness probe (`200 OK`)
-- `GET http://localhost:8000/ready` — Dependency readiness probe (`200 OK` when Postgres + `pgvector` and Redis respond, `503 Service Unavailable` otherwise)
-- `GET http://localhost:8000/api/v1/system/info` — Runtime metadata & phase status
+Terminal 2 (Redis-backed indexing worker):
+
+```bash
+cd backend
+python -m repolens_api.worker.main
+# or via installed console script: repolens-worker
+```
+
+Key endpoints:
+- `GET /health` & `GET /ready` — Liveness & dependency readiness probes (`200 OK` / `503 Service Unavailable`)
+- `GET /api/v1/system/info` — Runtime metadata, schema revision, active worker count, and phase capabilities
+- `POST /api/v1/repositories` — Submit a public HTTPS GitHub repository URL (`202 Accepted`)
+- `GET /api/v1/repositories` — Paginated repository listing
+- `GET /api/v1/repositories/{id}` — Repository metadata, latest snapshot summary, and language distribution
+- `GET /api/v1/repositories/{id}/files` & `/symbols` — Paginated indexed files and AST symbols
+- `POST /api/v1/repositories/{id}/reindex` — Trigger a fresh full indexing job
+- `GET /api/v1/jobs/{id}` & `POST /api/v1/jobs/{id}/cancel` — Live job progress and cooperative cancellation
 
 ### 4. Run the Frontend Locally
 
@@ -89,7 +116,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. In the UI, the **System Status** panel queries `/health`, `/ready`, and `/api/v1/system/info` live—no mocked status values.
+Open `http://localhost:5173` to submit repositories, monitor live job progression, inspect language distributions, and browse files and AST-extracted symbols.
 
 ---
 
@@ -105,16 +132,14 @@ mypy src tests
 pytest tests/unit
 ```
 
-To run integration tests against live Postgres + Redis:
+To run live integration tests against PostgreSQL + Redis (includes Alembic upgrade, worker recovery, reconciliation, snapshot immutability, and local fixture indexing):
 
 ```bash
 # Linux/macOS:
-RUN_INTEGRATION_TESTS=1 pytest tests/integration
+RUN_INTEGRATION_TESTS=1 pytest tests/integration -v
 # Windows PowerShell:
 $env:RUN_INTEGRATION_TESTS = "1"; .venv\Scripts\python.exe -m pytest tests/integration -v
 ```
-
-> **Verification Note (Phase 1):** Live infrastructure checks (`docker compose -f infrastructure/docker-compose.dev.yml up -d`, `GET /ready` returning `HTTP 200` with `pgvector` `1.0.0` + `pg_trgm` + Redis `PING`, `pytest tests/integration`, and cross-stack Playwright E2E with `EXPECT_SERVICES_READY=1`) have been verified locally.
 
 ### Frontend
 
@@ -137,21 +162,12 @@ npx playwright test
 
 ---
 
-## Technology Stack
+## Current Scope & Limitations (Phase 2)
 
-- **Backend:** Python 3.12+, FastAPI, Pydantic v2 (`pydantic-settings`), `psycopg` (v3), `redis.asyncio`, `ruff`, `mypy`, `pytest`
-- **Frontend:** React 19, TypeScript (strict), Vite, Tailwind CSS v4, ESLint, Vitest, Testing Library
-- **Data & Messaging:** PostgreSQL 16 (`pgvector`, `pg_trgm`), Redis 7
-- **Planned AI / Parsing Engines (Phase 2+):** Tree-sitter, Google Gemini API
-- **Infrastructure & QA:** Docker Compose, Playwright, GitHub Actions
-
----
-
-## Current Limitations (Phase 1)
-
-- **Foundation Scope Only:** Repository cloning, Tree-sitter AST parsing, embedding generation, hybrid search, citation-backed RAG, and dependency graph endpoints are intentionally deferred to Phases 2–4 and are reported as `planned` by `/api/v1/system/info`.
-- **No Benchmark Numbers Yet:** `benchmarks/` contains the evaluation framework plan only; no performance or retrieval metrics are measured or reported in Phase 1.
-- **Database Schema Deferred:** PostgreSQL initializes the `vector` and `pg_trgm` extensions; application tables and Alembic migrations begin in Phase 2.
+- **Public GitHub HTTPS Only:** Only `https://github.com/<owner>/<repo>` URLs are accepted; private repositories, SSH/git/file protocols, and `http.followRedirects` are intentionally disabled for SSRF safety.
+- **No Embeddings or RAG Queries Yet:** `code_chunks` includes an unfixed `vector` column (`embedding`) and `tsvector` column (`search_tsv`) prepared for Phase 3, but no embeddings are generated and no RAG/search endpoints exist yet.
+- **Full Snapshot Reindexing:** Reindexing creates a new immutable snapshot; commit-diff incremental updates and webhooks are deferred to Phase 5.
+- **Supported AST Languages:** Python, JavaScript, TypeScript, TSX, and Go use Tree-sitter AST adapters; other textual/config files use deterministic line-bounded fallback chunking.
 
 ---
 

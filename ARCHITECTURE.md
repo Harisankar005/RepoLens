@@ -1,6 +1,6 @@
 # RepoLens System Architecture
 
-This document defines the target architecture for RepoLens, explicitly distinguishing **Phase 1 (Implemented)** from **Phases 2–5 (Planned)**, along with the Architectural Decision Records (ADRs) and engineering trade-offs behind each choice.
+This document defines the architecture of RepoLens, explicitly distinguishing **Implemented (Phases 1–2)** from **Planned (Phases 3–5)**, along with the Architectural Decision Records (ADRs) and engineering trade-offs behind each choice.
 
 ---
 
@@ -11,39 +11,32 @@ This document defines the target architecture for RepoLens, explicitly distingui
 |                           Client Browser                                |
 |              React 19 + TypeScript + Tailwind CSS (Vite)                |
 +------------------------------------+------------------------------------+
-                                     | HTTP / SSE (Phase 3+)
+                                     | HTTP (Polling active jobs in Phase 2)
                                      v
 +-------------------------------------------------------------------------+
 |                        FastAPI Control Plane                            |
-|  - /health, /ready, /api/v1/system/info (Phase 1)                       |
-|  - Ingestion & Job API, Hybrid Search API, RAG API, Graph API (Phase 2+)|
+|  - /health, /ready, /api/v1/system/info (Phase 1 + schema/worker diag)  |
+|  - /api/v1/repositories, /api/v1/jobs (Phase 2 Implemented)             |
+|  - Hybrid Search API, RAG SSE API, Graph API (Phases 3-5 Planned)       |
 +------------------+-----------------------------------+------------------+
                    |                                   |
-                   | Async SQL / pgvector              | Async TCP (Queue/Cache)
+                   | SQLAlchemy 2.0 + psycopg v3       | Redis Streams (XADD)
                    v                                   v
 +----------------------------------+   +----------------------------------+
 |     PostgreSQL 16 + pgvector     |   |             Redis 7              |
-|  - Repositories & snapshots      |   |  - Ingestion job queue (Streams) |
-|  - AST chunks & symbol metadata  |   |  - Job progress & pub/sub        |
-|  - Dense embeddings (vector)     |   |  - Query/embedding cache         |
-|  - Lexical index (tsvector/trgm) |   +----------------+-----------------+
-|  - Dependency edges              |                    |
-+------------------+---------------+                    | (Phase 2+)
-                   ^                                    v
-                   |                   +----------------------------------+
-                   +-------------------+      Indexing Worker Pool        |
-                                       |  - Git clone / incremental diff  |
-                                       |  - Tree-sitter AST chunker       |
-                                       |  - Dependency graph extractor    |
-                                       |  - Gemini embedding batcher      |
-                                       +----------------+-----------------+
-                                                        |
-                                                        v
-                                       +----------------------------------+
-                                       |         External Services        |
-                                       |  - GitHub (Git / REST API)       |
-                                       |  - Google Gemini API (Embeddings |
-                                       |    & Grounded Answer Generation) |
+|  - repositories & snapshots      |   |  - Stream: repolens:indexing:jobs|
+|  - files, code_chunks, symbols   |   |  - Consumer group & XAUTOCLAIM   |
+|  - dependency_edges (Phase 4)    |   |  - Cancel flags & worker heartbeats|
+|  - indexing_jobs (authoritative) |   +----------------+-----------------+
+|  - embedding vector (Phase 3)    |                    |
++------------------+---------------+                    v
+                   ^                   +----------------------------------+
+                   |                   |      Indexing Worker Pool        |
+                   +-------------------+  - URL/ref & SSRF network guard  |
+                                       |  - Isolated shallow Git clone    |
+                                       |  - File filter & SHA-256 hashing |
+                                       |  - Tree-sitter AST parser/chunker|
+                                       |  - Atomic snapshot publisher     |
                                        +----------------------------------+
 ```
 
@@ -51,62 +44,89 @@ This document defines the target architecture for RepoLens, explicitly distingui
 
 ## 2. Phase Scope Boundaries
 
-| Subsystem | Phase 1 (Implemented) | Phases 2–5 (Planned) |
+| Subsystem | Implemented (Phases 1–2) | Planned (Phases 3–5) |
 | :--- | :--- | :--- |
-| **Control Plane API** | App factory, structured JSON logging, request correlation IDs, secret-safe settings, `/health`, `/ready`, `/api/v1/system/info` | Repository registration, async job orchestration, hybrid search, citation-backed RAG streaming, graph endpoints |
-| **Storage Layer** | Dockerized PostgreSQL 16 (`pgvector` + `pg_trgm` enabled at boot), live async readiness probes | Schema migrations (Alembic), repository/commit/file/chunk/edge tables, HNSW & GIN indexes |
-| **Queue & Cache** | Dockerized Redis 7, live `PING` readiness probe | Redis Streams consumer groups for indexing jobs, dead-letter handling, embedding cache |
-| **Indexing Engine** | Not implemented (intentionally omitted in Phase 1) | Git shallow clone, commit-SHA delta detection, Tree-sitter AST parsing, dependency extraction |
-| **Web Frontend** | Accessible React/TS/Tailwind foundation shell connected to live `/health`, `/ready`, and `/api/v1/system/info` | Repo onboarding flow, grounded Q&A workspace with inline code citations, interactive dependency graph |
+| **Control Plane API** | Health/readiness probes, redacted `/api/v1/system/info` with Alembic & worker diagnostics, repository submission/listing/detail/files/symbols/reindex, job status/cancel | Hybrid search, citation-backed RAG SSE streaming, dependency graph API, GitHub webhook ingestion |
+| **Storage Layer** | Alembic migrations (`0001_phase2_indexing`), 7 tables (`repositories`, `snapshots`, `files`, `code_chunks`, `symbols`, `dependency_edges`, `indexing_jobs`), immutable completed-snapshot trigger, unfixed `vector` & `tsvector` columns | Populated `embedding` vectors + HNSW index, populated `search_tsv` + GIN index, populated `dependency_edges` |
+| **Queue & Worker** | Redis Streams (`repolens:indexing:jobs`) + consumer group, atomic Postgres claiming (`FOR UPDATE SKIP LOCKED`), exponential retry backoff, stale-job recovery, DB-to-Redis reconciliation, cooperative cancellation | Embedding batch worker stage, incremental commit-diff delta worker |
+| **Ingestion & AST Engine** | HTTPS GitHub URL/ref validation, DNS/NAT64 SSRF guard, shallow no-hooks clone, path-traversal/symlink/binary guards, Tree-sitter (`0.24.0`) Python/JS/TS/TSX/Go + deterministic fallback chunking | Cross-file import/call edge resolution, diff-only re-parsing |
+| **Web Frontend** | Live diagnostics, GitHub repo submission form, active job polling, repository metrics, language distribution, accessible File & Symbol explorers | Citation-linked RAG Q&A workspace, interactive dependency graph explorer |
 
 ---
 
-## 3. Architectural Decision Records (ADRs)
+## 3. Phase 2 Indexing Pipeline & Worker Lifecycle
+
+### 9-Stage Pipeline
+
+1. **Validate & Normalize (`api` & `worker`):** Canonicalize `https://github.com/<owner>/<repo>` and validate optional `branch_or_ref` against Git option-injection and refspec rules.
+2. **Persist Authoritative Job (`api`):** Upsert `repositories` and insert `indexing_jobs` (`status='queued'`), enforcing a PostgreSQL partial unique index (`uq_indexing_jobs_active_repo`) to reject concurrent active jobs with `409 Conflict`.
+3. **Dispatch via Redis (`api`):** Enqueue `job_id` to Redis Stream `repolens:indexing:jobs`. If Redis is temporarily unreachable after DB commit, the API still returns `202 Accepted` (`queue_dispatched: false`) and the worker's periodic DB-to-Redis reconciliation loop dispatches the orphaned `queued` job.
+4. **Clone Repository (`worker`):** Resolve `github.com` DNS and verify all IPs are public (unwrapping RFC 6052 NAT64 prefixes), then execute argument-list `git clone --depth 1 --single-branch --no-tags --no-recurse-submodules` inside an isolated temporary workspace with `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`, empty `core.hooksPath`, `core.symlinks=false`, `http.followRedirects=false`, and `GIT_LFS_SKIP_SMUDGE=1`.
+5. **Discover Eligible Files (`worker`):** Traverse checkout with `followlinks=False`, reject symlinks and path escapes, exclude `.git`/dependency/build/lock/binary files, compute SHA-256 hashes, and enforce hard limits on file count (`5,000`), individual file size (`512 KiB`), and total indexed text (`50 MiB`).
+6. **Parse Source Files (`worker`):** Parse Python, JavaScript, TypeScript, TSX, and Go with Tree-sitter; fall back to deterministic text chunking for non-AST textual files; mark syntax-error AST files as `partial_ast` while preserving valid declarations.
+7. **Extract Symbols & Generate Chunks (`worker`):** Emit hierarchical symbols (`scope`, `qualified_name`, `signature`, `docstring`, 1-based inclusive line spans, 0-based UTF-8 byte spans) and deterministic non-overlapping AST chunks (splitting oversized classes into header + methods and oversized functions along inner AST statements).
+8. **Persist Immutable Snapshot (`worker`):** Within a single PostgreSQL transaction, insert `files`, `code_chunks`, and `symbols` under a `snapshots` row, flip `snapshots.status = 'completed'`, update `repositories.latest_snapshot_id`, and transition `indexing_jobs.status = 'completed'`. A `BEFORE UPDATE` PostgreSQL trigger (`trg_snapshots_immutable_completed`) prevents mutation of any completed snapshot.
+9. **Finalize & Clean Workspace (`worker`):** Guaranteed recursive workspace deletion (`onexc` read-only `.git` pack cleanup) on success, failure, timeout, or cooperative cancellation.
+
+### Delivery Semantics & Failure Recovery
+
+- **Delivery Guarantee:** **At-least-once** Redis Streams delivery paired with **idempotent PostgreSQL atomic claiming** (`SELECT ... FOR UPDATE SKIP LOCKED`) and **transactional snapshot publication**. Duplicate Redis messages cannot start concurrent executions or corrupt committed snapshots.
+- **Transient vs. Permanent Failures:** Infrastructure failures (clone timeouts, transient network errors, worker crashes) trigger exponential backoff retries up to `max_attempts`; validation errors, SSRF blocks, repository-not-found errors, and limit violations fail immediately (`retryable=false`).
+- **Stale-Job Recovery:** Worker heartbeats update `indexing_jobs.heartbeat_at`. Expired running jobs are recovered via `recover_stale_jobs`, marking any incomplete `'indexing'` snapshot `'failed'` while leaving `repositories.latest_snapshot_id` pointing to the prior successful snapshot.
+
+---
+
+## 4. Database Schema & Provenance Conventions
+
+- **Tables:** `repositories`, `snapshots`, `files`, `code_chunks`, `symbols`, `dependency_edges`, `indexing_jobs`.
+- **Line Numbers:** 1-based inclusive (`start_line >= 1`, `end_line >= start_line`).
+- **Byte Offsets:** 0-based UTF-8 byte offsets where `start_byte` is inclusive and `end_byte` is exclusive (`source_bytes[start_byte:end_byte].decode("utf-8") == source_text`).
+- **Phase 3 Readiness:** `code_chunks.embedding` uses an unfixed pgvector `vector` type without selecting an arbitrary embedding dimension, alongside `code_chunks.search_tsv` (`tsvector`).
+
+---
+
+## 5. Architectural Decision Records (ADRs)
 
 ### ADR-001: PostgreSQL + `pgvector` over a Standalone Vector Database
+*(Unchanged from Phase 1 — single transactional store for metadata, lexical vectors, dependency edges, and embeddings.)*
 
-- **Decision:** Store relational metadata, lexical search vectors (`tsvector` + `pg_trgm`), dependency edges, and dense embeddings (`vector` with HNSW) inside a single PostgreSQL 16 instance.
-- **Alternatives Considered:** Qdrant, Milvus, Weaviate, or Chroma alongside PostgreSQL.
-- **Rationale & Trade-offs:**
-  - *Pros:* Transactional consistency between code chunks, commit snapshots, dependency edges, and embeddings (no cross-database orphan chunks during incremental re-indexing); single database backup/restore; native SQL joins for metadata-filtered hybrid retrieval.
-  - *Cons:* At extreme multi-tenant scale (>50M–100M vectors), a dedicated distributed vector store provides better horizontal sharding. RepoLens mitigates this by isolating repository partitions and keeping the retriever interface abstracted.
+### ADR-002: Modular FastAPI Backend + Separate Redis Streams Worker
+*(Implemented in Phase 2 — FastAPI handles HTTP validation and queries; `repolens-worker` runs cloning and Tree-sitter parsing independently with bounded concurrency.)*
 
-### ADR-002: Modular FastAPI Backend + Separate Worker Process (Phase 2+)
-
-- **Decision:** Keep the FastAPI control plane asynchronous and stateless, offloading CPU-heavy Tree-sitter parsing and rate-limited embedding calls to background workers coordinated via Redis.
-- **Alternatives Considered:** In-process FastAPI `BackgroundTasks`, or heavyweight Celery/RabbitMQ.
-- **Rationale & Trade-offs:**
-  - *Pros:* `BackgroundTasks` cannot survive API restarts or scale independently of HTTP traffic; Redis Streams (planned Phase 2) uses infrastructure we already need for caching and progress state.
-  - *Cons:* Requires idempotent job design and explicit worker supervision in deployment.
-
-### ADR-003: Tree-sitter AST Chunking over Fixed Token Sliding Windows (Phase 2+)
-
-- **Decision:** Parse source files with Tree-sitter into semantically complete AST units (functions, methods, classes, module headers) before splitting oversized nodes.
-- **Alternatives Considered:** Fixed character/token windows with overlap (e.g., 512 tokens / 64 overlap).
-- **Rationale & Trade-offs:**
-  - *Pros:* Preserves exact symbol boundaries, file paths, and line ranges needed for accurate citations and call/import extraction.
-  - *Cons:* Requires per-language Tree-sitter grammar maintenance and a clean fallback chunker for unsupported config/markdown files.
+### ADR-003: Tree-sitter AST Chunking over Fixed Token Sliding Windows
+*(Implemented in Phase 2 — AST-aware chunking achieved 100.0% preservation of eligible declarations <=1,800 chars and 0.0% mid-declaration boundary splits across Go, Python, and TypeScript benchmarks vs. 87.71%–93.52% preservation and 19.56%–67.86% mid-declaration splits for fixed-size windows.)*
 
 ### ADR-004: Hybrid Dense + Lexical Retrieval with RRF (Phase 3+)
-
-- **Decision:** Combine pgvector cosine similarity with PostgreSQL `tsvector` + `pg_trgm` lexical matching via Reciprocal Rank Fusion (RRF).
-- **Rationale & Trade-offs:** Code search frequently contains exact identifiers (`UserAuthMiddleware`, `ERR_CONNECTION_REFUSED`) where pure semantic embeddings underperform, alongside conceptual queries where keyword search misses synonyms. RRF requires no score normalization tuning across heterogeneous scoring distributions.
+*(Planned for Phase 3.)*
 
 ### ADR-005: Strict Secret Isolation & Provider Abstraction
-
-- **Decision:** Validate configuration via `pydantic-settings`, redact sensitive fields from logs and `/api/v1/system/info`, and isolate external API clients (`GEMINI_API_KEY`, `GITHUB_TOKEN`) behind explicit provider interfaces.
-- **Rationale & Trade-offs:** Prevents accidental credential leakage in diagnostics and enables deterministic testing with fake/local providers without contaminating production code paths.
+*(Retained and extended across Phase 2 settings and worker diagnostics.)*
 
 ### ADR-006: Fail-Closed Readiness Probe (`/ready`)
+*(Retained and verified across Phase 2.)*
 
-- **Decision:** Separate `/health` (process liveness: always 200 if the event loop is responsive) from `/ready` (dependency readiness: executes `SELECT 1` + checks `pgvector` extension in PostgreSQL and `PING` in Redis; returns HTTP `503` if any dependency fails).
-- **Rationale & Trade-offs:** Orchestrators (Kubernetes, Docker Compose healthchecks) can avoid routing traffic to instances without database/vector capability while avoiding premature restart loops during transient dependency startup.
+### ADR-007: PostgreSQL Authoritative Job State + Redis Streams Transport
+- **Decision:** Keep PostgreSQL `indexing_jobs` as the single source of truth for job state, concurrency uniqueness (`uq_indexing_jobs_active_repo`), and retries, using Redis Streams solely as a low-latency work notification transport with periodic DB-to-Redis reconciliation.
+- **Alternatives Considered:** Redis-only job state (Celery/RQ) or PostgreSQL-only polling.
+- **Rationale & Trade-offs:** Redis-only state loses jobs on unpersisted crashes and splits transactional consistency; Postgres-only polling adds DB load. Combining Redis Streams with DB authoritative claiming and reconciliation provides low-latency dispatch while guaranteeing zero lost jobs if Redis drops a publish.
+
+### ADR-008: Synchronous SQLAlchemy + `psycopg` v3 Thread Bridge
+- **Decision:** Execute SQLAlchemy 2.0 ORM operations via synchronous `psycopg` v3 pooled connections inside `asyncio.to_thread` (`Database.run_in_session`), while keeping `/ready` on the Phase 1 `ProactorEventLoop`-safe probe.
+- **Alternatives Considered:** `psycopg` `AsyncConnection` everywhere or `asyncpg`.
+- **Rationale & Trade-offs:** Eliminates Windows `ProactorEventLoop` `InterfaceError` across `uvicorn`, `pytest-asyncio`, and Alembic while sharing a single `Base.metadata` and connection pool across API, worker, and migrations.
+
+### ADR-009: Unfixed `vector` Column & Trigger-Enforced Snapshot Immutability
+- **Decision:** Define `code_chunks.embedding` as unbounded `vector` (no dimension chosen before Phase 3) and enforce completed snapshot immutability via a PostgreSQL `BEFORE UPDATE` trigger (`trg_snapshots_immutable_completed`).
+- **Rationale & Trade-offs:** Prevents speculative Phase 3 model lock-in while ensuring completed snapshots can never be partially mutated by failed re-runs or concurrent retries (cascading `DELETE` from `repositories` remains permitted).
+
+### ADR-010: Strict Public GitHub HTTPS Allowlist with NAT64-Aware SSRF Validation
+- **Decision:** Restrict cloning exclusively to `https://github.com/<owner>/<repo>`, disable `http.followRedirects`, isolate `core.hooksPath` to an empty directory, and validate DNS-resolved IPs (unwrapping RFC 6052 `64:ff9b::/96` NAT64 addresses to validate the underlying IPv4 destination).
+- **Rationale & Trade-offs:** Prevents SSRF, local file disclosure, and hook-execution RCE. Trade-off: renamed repositories returning HTTP 301 redirects and private repositories requiring SSH/tokens are rejected by design in Phase 2.
 
 ---
 
-## 4. Security & Reliability Guardrails
+## 6. Security Restrictions & Known Limitations
 
-- **No committed secrets:** `.env` is gitignored; `.env.example` holds local development defaults only; sensitive settings use `SecretStr`.
-- **Bounded probe timeouts:** Readiness checks enforce strict connection/query timeouts (`REPOLENS_DB_CONNECT_TIMEOUT_SECONDS`, `REPOLENS_REDIS_CONNECT_TIMEOUT_SECONDS`) so a hung TCP socket cannot stall `/ready`.
-- **Cross-platform event loop compatibility:** Because `uvicorn` and `pytest-asyncio` default to `ProactorEventLoop` on Windows while `psycopg` v3 async requires `SelectorEventLoop`, the PostgreSQL readiness probe transparently falls back to a bounded `asyncio.to_thread` synchronous `psycopg` probe when `ProactorEventLoop` triggers an `InterfaceError`.
-- **Structured JSON logging:** Every HTTP request receives an `X-Request-ID` correlation header and emits structured JSON logs with latency and status code, without logging secrets or raw credentials.
+- `git` runs with `GIT_ALLOW_PROTOCOL=https`, `protocol.file.allow=never`, `core.symlinks=false`, `submodule.recurse=false`, `GIT_LFS_SKIP_SMUDGE=1`, and `http.followRedirects=false`.
+- Hard resource caps prevent repository bombs: 150 MiB checkout size, 5,000 eligible files, 512 KiB per file, 50 MiB total indexed text, 120s clone timeout, 60s parse timeout, 300s job timeout.
+- Memory cap (`REPOLENS_PARSE_MEMORY_LIMIT_MB`) is tracked via `tracemalloc` in benchmarks; strict OS-level `RLIMIT_AS` process enforcement is not applied on Windows threads inside the shared worker process.

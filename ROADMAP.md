@@ -18,15 +18,15 @@ This roadmap tracks implementation across disciplined, verifiable engineering ph
 
 ---
 
-## Phase 2 — Repository Ingestion & AST Indexing Engine
+## Phase 2 — Repository Ingestion & AST Indexing Engine *(Implemented & Verified)*
 
 **Goal:** Deterministically ingest GitHub repositories and build AST-aware code representations in PostgreSQL.
 
-- [ ] Alembic database schema migrations (`repositories`, `snapshots`, `files`, `code_chunks`, `symbols`, `dependency_edges`, `indexing_jobs`)
-- [ ] Safe GitHub URL validation & shallow repository cloner (with disk/size/timeout guards)
-- [ ] Tree-sitter AST parser & chunker (Python, TypeScript/JavaScript, Go initially + deterministic fallback for text/config)
-- [ ] Redis-backed asynchronous indexing worker & job status API
-- [ ] Real indexing benchmark baseline on open-source reference repositories
+- [x] Alembic database schema migrations (`repositories`, `snapshots`, `files`, `code_chunks`, `symbols`, `dependency_edges`, `indexing_jobs`)
+- [x] Safe GitHub URL validation & shallow repository cloner (with SSRF/NAT64, symlink, traversal, disk/size/timeout guards)
+- [x] Tree-sitter AST parser & deterministic structural chunker (Python, JavaScript, TypeScript/TSX, Go + deterministic fallback for text/config)
+- [x] Redis Streams asynchronous indexing worker, job status/cancel REST API, and React repository dashboard + file/symbol explorers
+- [x] Reproducible indexing & AST-vs-baseline chunking benchmark on pinned open-source reference repositories (`gin-gonic/gin`, `pallets/click`, `colinhacks/zod`)
 
 ---
 
