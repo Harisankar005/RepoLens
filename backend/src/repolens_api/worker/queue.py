@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import uuid
@@ -139,16 +140,14 @@ class RedisJobQueue:
         """Check whether fast cancellation was flagged for a job in Redis."""
         try:
             val = await self._client.get(f"{CANCEL_KEY_PREFIX}{job_id}")
-            return val == "1"
+            return str(val) == "1"
         except RedisError:
             return False
 
     async def clear_cancel_flag(self, job_id: uuid.UUID) -> None:
         """Clean up cancellation flag after job completion or cancellation."""
-        try:
+        with contextlib.suppress(RedisError):
             await self._client.delete(f"{CANCEL_KEY_PREFIX}{job_id}")
-        except RedisError:
-            pass
 
     async def publish_worker_heartbeat(
         self,

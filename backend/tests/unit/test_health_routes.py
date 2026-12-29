@@ -159,5 +159,7 @@ async def test_system_info_never_leaks_secrets_and_reports_phase_boundaries(
 
     by_id = {cap["id"]: cap for cap in body["capabilities"]}
     assert by_id["foundation-api"]["status"] == "implemented"
-    assert by_id["ast-indexing"]["status"] == "planned"
+    assert by_id["ast-indexing"]["status"] == "implemented"
     assert by_id["hybrid-rag"]["status"] == "planned"
+    assert "schema_info" in body
+    assert "worker_info" in body
