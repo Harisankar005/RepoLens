@@ -1,0 +1,339 @@
+"""SQLAlchemy 2.0 ORM models for RepoLens Phase 2 persistence."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from repolens_api.db.base import Base, UnfixedVector, utcnow
+
+
+class Repository(Base):
+    """Canonical public GitHub repository registered in RepoLens."""
+
+    __tablename__ = "repositories"
+    __table_args__ = (
+        UniqueConstraint("owner", "name", name="uq_repositories_owner_name"),
+        Index("ix_repositories_updated_at", "updated_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    canonical_url: Mapped[str] = mapped_column(String(512), unique=True, nullable=False)
+    owner: Mapped[str] = mapped_column(String(128), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    default_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    latest_snapshot_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "snapshots.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_repositories_latest_snapshot",
+        ),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    snapshots: Mapped[list[Snapshot]] = relationship(
+        back_populates="repository",
+        foreign_keys="Snapshot.repository_id",
+        cascade="all, delete-orphan",
+    )
+    latest_snapshot: Mapped[Snapshot | None] = relationship(
+        foreign_keys=[latest_snapshot_id],
+        post_update=True,
+    )
+    jobs: Mapped[list[IndexingJob]] = relationship(
+        back_populates="repository",
+        cascade="all, delete-orphan",
+    )
+
+
+class Snapshot(Base):
+    """Immutable commit-pinned indexed state of a repository."""
+
+    __tablename__ = "snapshots"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('indexing', 'completed', 'failed', 'cancelled')",
+            name="ck_snapshots_status",
+        ),
+        Index("ix_snapshots_repo_created", "repository_id", "created_at"),
+        Index("ix_snapshots_repo_commit", "repository_id", "commit_sha"),
+        Index("ix_snapshots_status", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    commit_sha: Mapped[str] = mapped_column(String(64), nullable=False)
+    branch_or_ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="indexing")
+    parser_config_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    chunk_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    symbol_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_source_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    clone_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    parse_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    persist_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    repository: Mapped[Repository] = relationship(
+        back_populates="snapshots",
+        foreign_keys=[repository_id],
+    )
+    files: Mapped[list[IndexedFile]] = relationship(
+        back_populates="snapshot",
+        cascade="all, delete-orphan",
+    )
+
+
+class IndexedFile(Base):
+    """Repository-relative source file metadata captured within a snapshot."""
+
+    __tablename__ = "files"
+    __table_args__ = (
+        UniqueConstraint("snapshot_id", "path", name="uq_files_snapshot_path"),
+        CheckConstraint(
+            "parse_status IN ('parsed_ast', 'parsed_fallback', 'partial_ast', 'failed', 'skipped')",
+            name="ck_files_parse_status",
+        ),
+        Index("ix_files_snapshot_language", "snapshot_id", "language"),
+        Index("ix_files_snapshot_parse_status", "snapshot_id", "parse_status"),
+        Index("ix_files_content_sha256", "content_sha256"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    language: Mapped[str] = mapped_column(String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    line_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    parse_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    parse_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    snapshot: Mapped[Snapshot] = relationship(back_populates="files")
+    chunks: Mapped[list[CodeChunk]] = relationship(
+        back_populates="file",
+        cascade="all, delete-orphan",
+    )
+    symbols: Mapped[list[Symbol]] = relationship(
+        back_populates="file",
+        cascade="all, delete-orphan",
+    )
+
+
+class CodeChunk(Base):
+    """AST-aware or deterministic fallback source chunk with exact provenance.
+
+    Line numbers (`start_line`, `end_line`) are 1-based inclusive.
+    Byte offsets (`start_byte`, `end_byte`) are 0-based UTF-8 byte offsets
+    where `start_byte` is inclusive and `end_byte` is exclusive.
+    """
+
+    __tablename__ = "code_chunks"
+    __table_args__ = (
+        UniqueConstraint("file_id", "chunk_index", name="uq_code_chunks_file_index"),
+        UniqueConstraint("snapshot_id", "chunk_uid", name="uq_code_chunks_snapshot_uid"),
+        CheckConstraint("start_line >= 1 AND end_line >= start_line", name="ck_code_chunks_lines"),
+        CheckConstraint("start_byte >= 0 AND end_byte >= start_byte", name="ck_code_chunks_bytes"),
+        Index("ix_code_chunks_snapshot_file", "snapshot_id", "file_id"),
+        Index("ix_code_chunks_file_line", "file_id", "start_line"),
+        Index("ix_code_chunks_content_sha256", "content_sha256"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    file_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("files.id", ondelete="CASCADE"), nullable=False
+    )
+    chunk_uid: Mapped[str] = mapped_column(String(128), nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    chunk_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    qualified_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    start_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_byte: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_byte: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    char_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    embedding: Mapped[Any | None] = mapped_column(UnfixedVector(), nullable=True)
+    search_tsv: Mapped[str | None] = mapped_column(TSVECTOR, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    file: Mapped[IndexedFile] = relationship(back_populates="chunks")
+
+
+class Symbol(Base):
+    """Extracted language symbol declaration (function, class, method, interface, etc.)."""
+
+    __tablename__ = "symbols"
+    __table_args__ = (
+        CheckConstraint("start_line >= 1 AND end_line >= start_line", name="ck_symbols_lines"),
+        CheckConstraint("start_byte >= 0 AND end_byte >= start_byte", name="ck_symbols_bytes"),
+        Index("ix_symbols_snapshot_type", "snapshot_id", "symbol_type"),
+        Index("ix_symbols_snapshot_name", "snapshot_id", "name"),
+        Index("ix_symbols_snapshot_qualified_name", "snapshot_id", "qualified_name"),
+        Index("ix_symbols_file_line", "file_id", "start_line"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    file_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("files.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    qualified_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    symbol_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    signature: Mapped[str | None] = mapped_column(Text, nullable=True)
+    docstring: Mapped[str | None] = mapped_column(Text, nullable=True)
+    start_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_byte: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_byte: Mapped[int] = mapped_column(Integer, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    file: Mapped[IndexedFile] = relationship(back_populates="symbols")
+
+
+class DependencyEdge(Base):
+    """Schema prepared for Phase 4 structural dependency graph extraction."""
+
+    __tablename__ = "dependency_edges"
+    __table_args__ = (
+        Index("ix_dependency_edges_snapshot_type", "snapshot_id", "edge_type"),
+        Index("ix_dependency_edges_source_file", "source_file_id"),
+        Index("ix_dependency_edges_target_file", "target_file_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    source_file_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("files.id", ondelete="CASCADE"), nullable=False
+    )
+    target_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("files.id", ondelete="SET NULL"), nullable=True
+    )
+    source_symbol_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("symbols.id", ondelete="SET NULL"), nullable=True
+    )
+    target_symbol_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("symbols.id", ondelete="SET NULL"), nullable=True
+    )
+    edge_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_identifier: Mapped[str] = mapped_column(String(512), nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
+class IndexingJob(Base):
+    """Authoritative PostgreSQL state for asynchronous indexing jobs."""
+
+    __tablename__ = "indexing_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            name="ck_indexing_jobs_status",
+        ),
+        Index(
+            "uq_indexing_jobs_active_repo",
+            "repository_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        Index("ix_indexing_jobs_status_retry", "status", "next_retry_at"),
+        Index("ix_indexing_jobs_status_heartbeat", "status", "heartbeat_at"),
+        Index("ix_indexing_jobs_repo_created", "repository_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    snapshot_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="SET NULL"), nullable=True
+    )
+    requested_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    resolved_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
+    current_stage: Mapped[str] = mapped_column(String(64), nullable=False, default="queued")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    discovered_files: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    processed_files: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    produced_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    extracted_symbols: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retryable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    repository: Mapped[Repository] = relationship(back_populates="jobs")
+    snapshot: Mapped[Snapshot | None] = relationship()

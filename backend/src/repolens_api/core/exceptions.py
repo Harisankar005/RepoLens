@@ -21,11 +21,67 @@ class RepoLensError(Exception):
         *,
         code: str = "internal_error",
         status_code: int = status.HTTP_500_INTERNAL_SERVER_ERROR,
+        details: dict[str, object] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
         self.status_code = status_code
+        self.details = details
+
+
+class ValidationError(RepoLensError):
+    """Raised when user input fails domain validation or security policy."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "validation_error",
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            code=code,
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            details=details,
+        )
+
+
+class NotFoundError(RepoLensError):
+    """Raised when a requested resource does not exist."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "not_found",
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            code=code,
+            status_code=status.HTTP_404_NOT_FOUND,
+            details=details,
+        )
+
+
+class ConflictError(RepoLensError):
+    """Raised when a request conflicts with current resource or job state."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "conflict",
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            code=code,
+            status_code=status.HTTP_409_CONFLICT,
+            details=details,
+        )
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -33,15 +89,16 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RepoLensError)
     async def handle_repolens_error(_request: Request, exc: RepoLensError) -> JSONResponse:
+        error_payload: dict[str, object] = {
+            "code": exc.code,
+            "message": exc.message,
+            "request_id": request_id_ctx.get(),
+        }
+        if exc.details:
+            error_payload["details"] = exc.details
         return JSONResponse(
             status_code=exc.status_code,
-            content={
-                "error": {
-                    "code": exc.code,
-                    "message": exc.message,
-                    "request_id": request_id_ctx.get(),
-                }
-            },
+            content={"error": error_payload},
         )
 
     @app.exception_handler(Exception)

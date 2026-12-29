@@ -22,8 +22,8 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "RepoLens"
-    version: str = "0.1.0"
-    phase: str = "phase-1-foundation"
+    version: str = "0.2.0"
+    phase: str = "phase-2-repository-indexing"
     env: Literal["development", "staging", "production", "test"] = "development"
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -48,6 +48,32 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("REPOLENS_REDIS_URL", "REDIS_URL"),
     )
     redis_connect_timeout_seconds: float = Field(default=2.0, gt=0.1, le=30.0)
+
+    # --- Phase 2: Worker, Ingestion & AST Indexing Limits ---
+    worker_concurrency: int = Field(default=2, ge=1, le=32)
+    worker_id: str | None = None
+    worker_poll_interval_seconds: float = Field(default=1.0, gt=0.05, le=30.0)
+    worker_heartbeat_interval_seconds: float = Field(default=10.0, gt=1.0, le=120.0)
+    worker_stale_job_timeout_seconds: float = Field(default=120.0, gt=10.0, le=3600.0)
+    worker_reconcile_interval_seconds: float = Field(default=15.0, gt=1.0, le=300.0)
+
+    job_timeout_seconds: float = Field(default=300.0, gt=10.0, le=3600.0)
+    job_max_attempts: int = Field(default=3, ge=1, le=10)
+    job_retry_backoff_base_seconds: float = Field(default=5.0, ge=0.5, le=300.0)
+
+    clone_timeout_seconds: float = Field(default=120.0, gt=5.0, le=900.0)
+    max_repo_size_bytes: int = Field(default=150 * 1024 * 1024, ge=1024 * 1024)
+    max_file_count: int = Field(default=5000, ge=10, le=100000)
+    max_file_size_bytes: int = Field(default=512 * 1024, ge=1024, le=10 * 1024 * 1024)
+    max_total_indexed_bytes: int = Field(default=50 * 1024 * 1024, ge=1024 * 1024)
+    parse_timeout_seconds: float = Field(default=60.0, gt=1.0, le=600.0)
+    parse_memory_limit_mb: int = Field(default=512, ge=64, le=8192)
+    temp_workspace_dir: str | None = None
+
+    chunk_max_chars: int = Field(default=1800, ge=200, le=16000)
+    chunk_min_chars: int = Field(default=120, ge=20, le=2000)
+    chunk_overlap_chars: int = Field(default=200, ge=0, le=2000)
+    parser_config_version: str = "ts-0.24-v1"
 
     gemini_api_key: SecretStr | None = Field(
         default=None,
@@ -80,6 +106,17 @@ class Settings(BaseSettings):
         port = parsed.port or 6379
         db_idx = parsed.path.lstrip("/") or "0"
         return f"{host}:{port}/{db_idx}"
+
+    def sqlalchemy_database_url(self) -> str:
+        """Return a SQLAlchemy-compatible psycopg v3 DSN without exposing it in diagnostics."""
+        raw = self.database_url.get_secret_value()
+        if raw.startswith("postgresql+psycopg://"):
+            return raw
+        if raw.startswith("postgresql://"):
+            return "postgresql+psycopg://" + raw.removeprefix("postgresql://")
+        if raw.startswith("postgres://"):
+            return "postgresql+psycopg://" + raw.removeprefix("postgres://")
+        return raw
 
     def has_gemini_key(self) -> bool:
         """Return whether a non-empty Gemini API key is configured."""
