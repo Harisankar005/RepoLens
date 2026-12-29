@@ -43,7 +43,7 @@ class ValidationError(RepoLensError):
         super().__init__(
             message,
             code=code,
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             details=details,
         )
 
