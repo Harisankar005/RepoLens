@@ -117,12 +117,15 @@ def test_git_ref_validator_rejects_unsafe_refs(bad_ref: str) -> None:
 
 def test_ssrf_guard_blocks_private_and_loopback_ips(monkeypatch: pytest.MonkeyPatch) -> None:
     assert is_public_ip("140.82.121.4") is True
+    assert is_public_ip("64:ff9b::87eb:9590") is True
     assert is_public_ip("127.0.0.1") is False
     assert is_public_ip("10.0.0.1") is False
     assert is_public_ip("169.254.169.254") is False
     assert is_public_ip("192.168.1.10") is False
     assert is_public_ip("::1") is False
     assert is_public_ip("::ffff:127.0.0.1") is False
+    assert is_public_ip("64:ff9b::7f00:1") is False
+    assert is_public_ip("64:ff9b::a9fe:a9fe") is False
 
     monkeypatch.setattr(
         socket,

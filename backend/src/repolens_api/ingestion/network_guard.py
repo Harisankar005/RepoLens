@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from repolens_api.core.exceptions import ValidationError
 
 _ALLOWED_HOSTS = frozenset({"github.com", "www.github.com"})
+_NAT64_WELL_KNOWN_NET = ipaddress.IPv6Network("64:ff9b::/96")
 
 
 class SsrfBlockedError(ValidationError):
@@ -34,8 +35,12 @@ def is_public_ip(addr: str) -> bool:
     except ValueError:
         return False
 
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in _NAT64_WELL_KNOWN_NET:
+            # Unwrap RFC 6052 NAT64-synthesized IPv6 and validate the underlying IPv4 target.
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
 
     return (
         ip.is_global
