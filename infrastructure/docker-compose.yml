@@ -1,0 +1,88 @@
+name: repolens
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: repolens-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-repolens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-repolens_dev_password_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-repolens}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - repolens_pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-repolens} -d ${POSTGRES_DB:-repolens}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    container_name: repolens-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - repolens_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: repolens-backend
+    restart: unless-stopped
+    environment:
+      REPOLENS_APP_NAME: ${REPOLENS_APP_NAME:-RepoLens}
+      REPOLENS_ENV: ${REPOLENS_ENV:-development}
+      REPOLENS_LOG_LEVEL: ${REPOLENS_LOG_LEVEL:-INFO}
+      REPOLENS_LOG_FORMAT: ${REPOLENS_LOG_FORMAT:-json}
+      REPOLENS_API_HOST: 0.0.0.0
+      REPOLENS_API_PORT: 8000
+      REPOLENS_CORS_ORIGINS: ${REPOLENS_CORS_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173","http://localhost:3000"]}
+      REPOLENS_DATABASE_URL: postgresql://${POSTGRES_USER:-repolens}:${POSTGRES_PASSWORD:-repolens_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-repolens}
+      REPOLENS_REDIS_URL: redis://redis:6379/0
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    ports:
+      - "${REPOLENS_API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+    container_name: repolens-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  repolens_pgdata:
+  repolens_redisdata:
