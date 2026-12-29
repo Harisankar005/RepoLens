@@ -84,6 +84,22 @@ class ConflictError(RepoLensError):
         )
 
 
+class StaleAttemptError(ConflictError):
+    """Raised when a worker attempt no longer owns the active indexing job."""
+
+    def __init__(
+        self,
+        message: str = "Indexing job attempt ownership has been lost or superseded.",
+        *,
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            code="stale_job_attempt",
+            details=details,
+        )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Attach structured JSON exception handlers to the FastAPI application."""
 

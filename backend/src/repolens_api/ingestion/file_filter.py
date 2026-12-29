@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -191,6 +192,7 @@ def discover_eligible_files(
     max_file_count: int,
     max_file_size_bytes: int,
     max_total_indexed_bytes: int,
+    abort_check: Callable[[], None] | None = None,
 ) -> FileDiscoveryResult:
     """Safely discover eligible source files inside checkout_root.
 
@@ -203,6 +205,8 @@ def discover_eligible_files(
     total_bytes = 0
 
     for dirpath, dirnames, filenames in os.walk(resolved_root, topdown=True, followlinks=False):
+        if abort_check is not None:
+            abort_check()
         current_dir = Path(dirpath)
 
         # Prune excluded directories and symlinks in deterministic sorted order.
@@ -218,6 +222,8 @@ def discover_eligible_files(
         dirnames[:] = kept_dirs
 
         for fname in sorted(filenames):
+            if abort_check is not None:
+                abort_check()
             candidate_file = current_dir / fname
             if candidate_file.is_symlink():
                 skipped_count += 1

@@ -1,16 +1,27 @@
-"""Unit tests for worker error classification, cancellation, and queue message parsing."""
+"""Unit tests for worker error classification, timeout fencing, maintenance loop, and queue."""
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import time
 import uuid
+from collections.abc import Callable
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from repolens_api.core.exceptions import ValidationError
-from repolens_api.ingestion import GitCloneError
-from repolens_api.worker.pipeline import _sanitize_error
-from repolens_api.worker.queue import STREAM_KEY, RedisJobQueue
+from repolens_api.core.config import Settings
+from repolens_api.core.exceptions import StaleAttemptError, ValidationError
+from repolens_api.db.models import IndexingJob, Repository
+from repolens_api.ingestion import ClonedRepository, GitCloneError
+from repolens_api.worker.pipeline import AttemptControl, IndexingPipeline, _sanitize_error
+from repolens_api.worker.queue import STREAM_KEY, QueuedMessage, RedisJobQueue
+from repolens_api.worker.runner import IndexingWorkerRunner
 
 
 def test_sanitize_error_separates_permanent_and_retryable_failures() -> None:
@@ -76,3 +87,194 @@ async def test_redis_job_queue_enqueue_dedup_and_parse(monkeypatch: pytest.Monke
 
     await queue.aclose()
     fake_redis.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_timeout_signals_abort_and_rejects_late_write(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    job_id = uuid.uuid4()
+    repo_id = uuid.uuid4()
+    attempt_token = uuid.uuid4()
+    now = datetime.now(UTC)
+
+    repo = Repository(
+        id=repo_id,
+        canonical_url="https://github.com/pallets/click",
+        owner="pallets",
+        name="click",
+        created_at=now,
+        updated_at=now,
+    )
+    job = IndexingJob(
+        id=job_id,
+        repository_id=repo_id,
+        status="running",
+        current_stage="validating",
+        attempt_count=1,
+        max_attempts=3,
+        attempt_token=attempt_token,
+        cancel_requested=False,
+        created_at=now,
+        updated_at=now,
+    )
+    job.repository = repo
+
+    state = {"status": "running", "token": attempt_token, "late_rejected": False}
+    clone_entered = threading.Event()
+    late_write_attempted = threading.Event()
+
+    class _FakeDb:
+        @contextmanager
+        def session_scope(self) -> Any:
+            yield MagicMock()
+
+        async def run_in_session(self, fn: Callable[[Any], Any]) -> Any:
+            return fn(MagicMock())
+
+    from repolens_api.worker import pipeline as pipeline_mod
+
+    monkeypatch.setattr(pipeline_mod, "get_job", lambda _s, _jid: job)
+
+    def _fake_update_progress(_s: Any, **kwargs: Any) -> bool:
+        if kwargs.get("attempt_token") != state["token"] or state["status"] != "running":
+            state["late_rejected"] = True
+            raise StaleAttemptError("fenced")
+        return False
+
+    def _fake_fail_or_retry(_s: Any, **kwargs: Any) -> str:
+        if kwargs.get("attempt_token") != state["token"] or state["status"] != "running":
+            state["late_rejected"] = True
+            raise StaleAttemptError("fenced")
+        state["status"] = "queued"
+        state["token"] = None
+        return "queued"
+
+    monkeypatch.setattr(pipeline_mod, "update_job_progress", _fake_update_progress)
+    monkeypatch.setattr(pipeline_mod, "mark_job_failed_or_retry", _fake_fail_or_retry)
+
+    settings = Settings.model_construct(
+        _env_file=None,
+        job_timeout_seconds=0.15,
+        clone_timeout_seconds=5.0,
+        job_retry_backoff_base_seconds=1.0,
+        max_repo_size_bytes=10_000_000,
+        max_file_count=100,
+        max_file_size_bytes=100_000,
+        max_total_indexed_bytes=1_000_000,
+        parse_timeout_seconds=5.0,
+        chunk_max_chars=1800,
+        chunk_min_chars=120,
+        chunk_overlap_chars=200,
+        parser_config_version="ts-0.24-v1",
+        temp_workspace_dir=str(tmp_path),
+    )
+
+    def _slow_clone(
+        _repo: Any, ws: Path, _ref: str | None, _cancel: Callable[[], bool]
+    ) -> ClonedRepository:
+        clone_entered.set()
+        # Simulate slow I/O that finishes after timeout fires, then triggers next DB update.
+        time.sleep(0.35)
+        checkout = ws / "repo"
+        checkout.mkdir(parents=True, exist_ok=True)
+        return ClonedRepository(
+            checkout_dir=checkout,
+            commit_sha="a" * 40,
+            resolved_ref="main",
+            checkout_size_bytes=10,
+            clone_duration_ms=350.0,
+        )
+
+    pipe = IndexingPipeline(settings=settings, db=_FakeDb(), clone_strategy=_slow_clone)  # type: ignore[arg-type]
+    control = AttemptControl(
+        job_id=job_id,
+        attempt_token=attempt_token,
+        deadline_monotonic=time.monotonic() + 0.15,
+        abort_event=threading.Event(),
+    )
+
+    # Also prove a late attempt with the old token raises StaleAttemptError after timeout.
+    result = await pipe.execute_claimed_job(
+        job_id, attempt_token=attempt_token, attempt_control=control
+    )
+    assert clone_entered.is_set()
+    assert control.abort_event.is_set()
+    assert control.abort_reason == "timeout"
+    assert result.final_status == "queued"
+    assert result.error_code == "job_timeout"
+    assert state["token"] is None
+
+    with pytest.raises(StaleAttemptError):
+        _fake_update_progress(MagicMock(), job_id=job_id, attempt_token=attempt_token)
+    late_write_attempted.set()
+    assert state["late_rejected"] is True
+
+
+@pytest.mark.asyncio
+async def test_maintenance_runs_independently_when_all_worker_slots_occupied() -> None:
+    settings = Settings.model_construct(
+        _env_file=None,
+        worker_concurrency=1,
+        worker_id="unit-worker-1",
+        worker_poll_interval_seconds=0.05,
+        worker_heartbeat_interval_seconds=0.05,
+        worker_stale_job_timeout_seconds=10.0,
+        worker_reconcile_interval_seconds=0.05,
+        job_timeout_seconds=5.0,
+        job_retry_backoff_base_seconds=1.0,
+        clone_timeout_seconds=5.0,
+        max_repo_size_bytes=10_000_000,
+    )
+
+    db = MagicMock()
+    db.run_in_session = AsyncMock(return_value=[])
+
+    slot_entered = asyncio.Event()
+    release_slot = asyncio.Event()
+    msg_id = "1-0"
+    job_id = uuid.uuid4()
+
+    queue = MagicMock()
+    queue.ensure_consumer_group = AsyncMock()
+    queue.claim_pending_jobs = AsyncMock(return_value=[])
+    queue.read_jobs = AsyncMock(
+        side_effect=[
+            [QueuedMessage(message_id=msg_id, job_id=job_id, raw_fields={"job_id": str(job_id)})],
+            [],
+            [],
+            [],
+            [],
+        ]
+    )
+    queue.publish_worker_heartbeat = AsyncMock()
+    queue.ack_job = AsyncMock()
+    queue.clear_cancel_flag = AsyncMock()
+    queue.is_cancel_requested = AsyncMock(return_value=False)
+
+    runner = IndexingWorkerRunner(settings=settings, db=db, queue=queue)
+
+    async def _blocking_process(msg: QueuedMessage) -> None:
+        try:
+            slot_entered.set()
+            await release_slot.wait()
+            await queue.ack_job(msg.message_id)
+        finally:
+            runner._semaphore.release()
+
+    runner.process_one_message = _blocking_process  # type: ignore[method-assign]
+
+    run_task = asyncio.create_task(runner.run_forever())
+    await asyncio.wait_for(slot_entered.wait(), timeout=2.0)
+
+    # All concurrency slots (1/1) are now occupied by _blocking_process.
+    # Verify maintenance loop still publishes multiple heartbeats independently.
+    initial_hb = queue.publish_worker_heartbeat.await_count
+    await asyncio.sleep(0.25)
+    assert queue.publish_worker_heartbeat.await_count >= initial_hb + 2
+
+    runner.request_stop()
+    release_slot.set()
+    await asyncio.wait_for(run_task, timeout=2.0)
+    queue.ack_job.assert_awaited_once_with(msg_id)

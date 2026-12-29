@@ -7,11 +7,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import asc, desc, func, or_, select, update
+from sqlalchemy import asc, desc, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from repolens_api.core.exceptions import ConflictError, NotFoundError
+from repolens_api.core.exceptions import ConflictError, NotFoundError, StaleAttemptError
 from repolens_api.db.base import utcnow
 from repolens_api.db.models import (
     CodeChunk,
@@ -221,6 +221,7 @@ def claim_job(
     job.status = "running"
     job.current_stage = "validating"
     job.worker_id = worker_id
+    job.attempt_token = uuid.uuid4()
     job.attempt_count += 1
     if job.started_at is None:
         job.started_at = now
@@ -238,6 +239,7 @@ def update_job_progress(
     session: Session,
     *,
     job_id: uuid.UUID,
+    attempt_token: uuid.UUID,
     current_stage: str | None = None,
     resolved_commit_sha: str | None = None,
     discovered_files: int | None = None,
@@ -246,7 +248,7 @@ def update_job_progress(
     extracted_symbols: int | None = None,
     snapshot_id: uuid.UUID | None = None,
 ) -> bool:
-    """Update job progress and heartbeat; return whether cancellation was requested."""
+    """Update job progress and heartbeat for the owning attempt; raise if fenced."""
     now = utcnow()
     values: dict[str, Any] = {
         "heartbeat_at": now,
@@ -269,11 +271,30 @@ def update_job_progress(
 
     cancel_flag = session.execute(
         update(IndexingJob)
-        .where(IndexingJob.id == job_id, IndexingJob.status == "running")
+        .where(
+            IndexingJob.id == job_id,
+            IndexingJob.status == "running",
+            IndexingJob.attempt_token == attempt_token,
+        )
         .values(**values)
         .returning(IndexingJob.cancel_requested)
     ).scalar_one_or_none()
+    if cancel_flag is None:
+        raise StaleAttemptError(
+            f"Progress update rejected: attempt token for job '{job_id}' is stale or inactive.",
+            details={"job_id": str(job_id), "attempt_token": str(attempt_token)},
+        )
     return bool(cancel_flag)
+
+
+def heartbeat_job(
+    session: Session,
+    *,
+    job_id: uuid.UUID,
+    attempt_token: uuid.UUID,
+) -> bool:
+    """Refresh job heartbeat for the owning attempt; raise StaleAttemptError if fenced."""
+    return update_job_progress(session, job_id=job_id, attempt_token=attempt_token)
 
 
 def request_job_cancellation(session: Session, *, job_id: uuid.UUID) -> IndexingJob:
@@ -304,17 +325,23 @@ def mark_job_completed(
     session: Session,
     *,
     job_id: uuid.UUID,
+    attempt_token: uuid.UUID,
     snapshot_id: uuid.UUID,
     discovered_files: int,
     processed_files: int,
     produced_chunks: int,
     extracted_symbols: int,
 ) -> None:
-    """Transition an indexing job to completed after atomic snapshot publication."""
+    """Transition an indexing job to completed after verifying attempt ownership."""
     now = utcnow()
-    session.execute(
+    updated_id = session.execute(
         update(IndexingJob)
-        .where(IndexingJob.id == job_id)
+        .where(
+            IndexingJob.id == job_id,
+            IndexingJob.status == "running",
+            IndexingJob.attempt_token == attempt_token,
+            IndexingJob.cancel_requested.is_(False),
+        )
         .values(
             status="completed",
             current_stage="completed",
@@ -323,6 +350,8 @@ def mark_job_completed(
             processed_files=processed_files,
             produced_chunks=produced_chunks,
             extracted_symbols=extracted_symbols,
+            attempt_token=None,
+            worker_id=None,
             heartbeat_at=now,
             completed_at=now,
             updated_at=now,
@@ -330,29 +359,48 @@ def mark_job_completed(
             error_message=None,
             retryable=False,
         )
-    )
+        .returning(IndexingJob.id)
+    ).scalar_one_or_none()
+    if updated_id is None:
+        raise StaleAttemptError(
+            f"Completion rejected: job '{job_id}' ownership was lost or cancelled.",
+            details={"job_id": str(job_id), "attempt_token": str(attempt_token)},
+        )
 
 
 def mark_job_failed_or_retry(
     session: Session,
     *,
     job_id: uuid.UUID,
+    attempt_token: uuid.UUID,
     error_code: str,
     error_message: str,
     retryable: bool,
     backoff_base_seconds: float,
 ) -> str:
-    """Mark a job for exponential backoff retry or permanent failure."""
+    """Mark a running job for retry or failure only if attempt_token still owns it."""
     now = utcnow()
     job = session.scalar(select(IndexingJob).where(IndexingJob.id == job_id).with_for_update())
     if job is None:
-        return "failed"
+        raise StaleAttemptError(f"Indexing job '{job_id}' no longer exists.")
+
+    if job.status != "running" or job.attempt_token != attempt_token:
+        raise StaleAttemptError(
+            f"Failure transition rejected: attempt token for job '{job_id}' is stale or inactive.",
+            details={
+                "job_id": str(job_id),
+                "current_status": job.status,
+                "attempt_token": str(attempt_token),
+            },
+        )
 
     if job.cancel_requested:
         job.status = "cancelled"
         job.current_stage = "cancelled"
         job.completed_at = now
+        job.attempt_token = None
         job.worker_id = None
+        job.heartbeat_at = None
         job.updated_at = now
         session.flush()
         return "cancelled"
@@ -361,6 +409,7 @@ def mark_job_failed_or_retry(
         delay_seconds = backoff_base_seconds * (2 ** max(0, job.attempt_count - 1))
         job.status = "queued"
         job.current_stage = "queued"
+        job.attempt_token = None
         job.worker_id = None
         job.heartbeat_at = None
         job.next_retry_at = now + timedelta(seconds=delay_seconds)
@@ -373,6 +422,7 @@ def mark_job_failed_or_retry(
 
     job.status = "failed"
     job.current_stage = "failed"
+    job.attempt_token = None
     job.worker_id = None
     job.heartbeat_at = None
     job.next_retry_at = None
@@ -389,28 +439,31 @@ def mark_job_cancelled(
     session: Session,
     *,
     job_id: uuid.UUID,
+    attempt_token: uuid.UUID,
     snapshot_id: uuid.UUID | None = None,
 ) -> None:
-    """Finalize a cooperatively cancelled job and any incomplete snapshot."""
+    """Finalize a cooperatively cancelled job only if attempt_token still owns it."""
     now = utcnow()
+    job = session.scalar(select(IndexingJob).where(IndexingJob.id == job_id).with_for_update())
+    if job is None or job.status != "running" or job.attempt_token != attempt_token:
+        raise StaleAttemptError(
+            f"Cancellation finalization rejected: attempt token for job '{job_id}' is stale.",
+            details={"job_id": str(job_id), "attempt_token": str(attempt_token)},
+        )
     if snapshot_id is not None:
         session.execute(
             update(Snapshot)
             .where(Snapshot.id == snapshot_id, Snapshot.status == "indexing")
             .values(status="cancelled", completed_at=now)
         )
-    session.execute(
-        update(IndexingJob)
-        .where(IndexingJob.id == job_id)
-        .values(
-            status="cancelled",
-            current_stage="cancelled",
-            worker_id=None,
-            heartbeat_at=None,
-            completed_at=now,
-            updated_at=now,
-        )
-    )
+    job.status = "cancelled"
+    job.current_stage = "cancelled"
+    job.attempt_token = None
+    job.worker_id = None
+    job.heartbeat_at = None
+    job.completed_at = now
+    job.updated_at = now
+    session.flush()
 
 
 def recover_stale_jobs(
@@ -419,7 +472,7 @@ def recover_stale_jobs(
     stale_before: datetime,
     backoff_base_seconds: float,
 ) -> list[tuple[uuid.UUID, str]]:
-    """Recover running jobs whose worker heartbeat expired."""
+    """Recover running jobs whose worker heartbeat expired and invalidate stale attempt tokens."""
     now = utcnow()
     stale_jobs = list(
         session.scalars(
@@ -445,6 +498,7 @@ def recover_stale_jobs(
             job.status = "cancelled"
             job.current_stage = "cancelled"
             job.completed_at = now
+            job.attempt_token = None
             job.worker_id = None
             job.heartbeat_at = None
             job.updated_at = now
@@ -456,6 +510,7 @@ def recover_stale_jobs(
             job.status = "queued"
             job.current_stage = "queued"
             job.snapshot_id = None
+            job.attempt_token = None
             job.worker_id = None
             job.heartbeat_at = None
             job.next_retry_at = now + timedelta(seconds=delay_seconds)
@@ -467,6 +522,7 @@ def recover_stale_jobs(
         else:
             job.status = "failed"
             job.current_stage = "failed"
+            job.attempt_token = None
             job.worker_id = None
             job.heartbeat_at = None
             job.completed_at = now
@@ -637,6 +693,84 @@ def publish_snapshot_atomically(
         repo.updated_at = completed_now
 
     session.flush()
+    return snapshot
+
+
+def publish_snapshot_and_complete_job(
+    session: Session,
+    *,
+    job_id: uuid.UUID,
+    attempt_token: uuid.UUID,
+    repository_id: uuid.UUID,
+    commit_sha: str,
+    branch_or_ref: str,
+    parser_config_version: str,
+    chunk_config: dict[str, Any],
+    started_at: datetime,
+    clone_duration_ms: float,
+    parse_duration_ms: float,
+    persist_started_at: float,
+    skipped_file_count: int,
+    failed_file_count: int,
+    files: list[FilePersistInput],
+    chunks: list[ChunkPersistInput],
+    symbols: list[SymbolPersistInput],
+    statement_timeout_ms: int | None = None,
+) -> Snapshot:
+    """Atomically verify job ownership & non-cancellation, publish snapshot, and complete job.
+
+    Locks the indexing_jobs row FOR UPDATE before creating any snapshot/file/chunk/symbol rows.
+    If ownership was lost or cancellation was requested, no snapshot is published and the
+    transaction is aborted cleanly.
+    """
+    if statement_timeout_ms is not None and statement_timeout_ms > 0:
+        session.execute(text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}"))
+
+    job = session.scalar(select(IndexingJob).where(IndexingJob.id == job_id).with_for_update())
+    if job is None or job.status != "running" or job.attempt_token != attempt_token:
+        raise StaleAttemptError(
+            f"Snapshot publication rejected: job '{job_id}' attempt token is stale.",
+            details={
+                "job_id": str(job_id),
+                "current_status": job.status if job else None,
+                "attempt_token": str(attempt_token),
+            },
+        )
+
+    if job.cancel_requested:
+        raise ConflictError(
+            f"Snapshot publication aborted: cancellation was requested for job '{job_id}'.",
+            code="job_cancelled",
+            details={"job_id": str(job_id)},
+        )
+
+    snapshot = publish_snapshot_atomically(
+        session,
+        repository_id=repository_id,
+        commit_sha=commit_sha,
+        branch_or_ref=branch_or_ref,
+        parser_config_version=parser_config_version,
+        chunk_config=chunk_config,
+        started_at=started_at,
+        clone_duration_ms=clone_duration_ms,
+        parse_duration_ms=parse_duration_ms,
+        persist_started_at=persist_started_at,
+        skipped_file_count=skipped_file_count,
+        failed_file_count=failed_file_count,
+        files=files,
+        chunks=chunks,
+        symbols=symbols,
+    )
+    mark_job_completed(
+        session,
+        job_id=job_id,
+        attempt_token=attempt_token,
+        snapshot_id=snapshot.id,
+        discovered_files=len(files),
+        processed_files=len(files),
+        produced_chunks=len(chunks),
+        extracted_symbols=len(symbols),
+    )
     return snapshot
 
 

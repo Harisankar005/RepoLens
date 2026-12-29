@@ -177,6 +177,7 @@ def _run_cancellable_process(
     env: dict[str, str],
     timeout_seconds: float,
     cancel_check: Callable[[], bool] | None = None,
+    deadline_monotonic: float | None = None,
 ) -> tuple[int, str, str]:
     """Run a subprocess without shell interpolation while enforcing timeout and cancellation."""
     proc = subprocess.Popen(
@@ -189,7 +190,12 @@ def _run_cancellable_process(
         shell=False,
         env=env,
     )
-    deadline = time.monotonic() + timeout_seconds
+    clone_deadline = time.monotonic() + timeout_seconds
+    effective_deadline = (
+        min(clone_deadline, deadline_monotonic)
+        if deadline_monotonic is not None
+        else clone_deadline
+    )
     try:
         while True:
             if cancel_check is not None and cancel_check():
@@ -197,10 +203,12 @@ def _run_cancellable_process(
                 proc.wait(timeout=5)
                 raise GitCloneCancelledError()
 
-            remaining = deadline - time.monotonic()
+            remaining = effective_deadline - time.monotonic()
             if remaining <= 0:
                 proc.kill()
                 proc.wait(timeout=5)
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    raise TimeoutError("Indexing job deadline expired during repository clone.")
                 raise GitCloneError(
                     f"Git clone timed out after {timeout_seconds:.1f}s.",
                     code="git_clone_timeout",
@@ -298,6 +306,7 @@ class GitCloner:
         *,
         branch_or_ref: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        deadline_monotonic: float | None = None,
     ) -> ClonedRepository:
         """Clone a validated public GitHub repository into workspace/repo."""
         validated_ref = validate_git_ref(branch_or_ref)
@@ -321,6 +330,7 @@ class GitCloner:
             env=env,
             requested_ref=validated_ref,
             cancel_check=cancel_check,
+            deadline_monotonic=deadline_monotonic,
         )
 
     def clone_local_fixture(
@@ -330,6 +340,7 @@ class GitCloner:
         *,
         branch_or_ref: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        deadline_monotonic: float | None = None,
     ) -> ClonedRepository:
         """Clone a local fixture repository for offline integration tests and benchmarks."""
         if not fixture_path.exists():
@@ -356,6 +367,7 @@ class GitCloner:
             env=env,
             requested_ref=validated_ref,
             cancel_check=cancel_check,
+            deadline_monotonic=deadline_monotonic,
         )
 
     def _execute_clone(
@@ -366,6 +378,7 @@ class GitCloner:
         env: dict[str, str],
         requested_ref: str | None,
         cancel_check: Callable[[], bool] | None,
+        deadline_monotonic: float | None = None,
     ) -> ClonedRepository:
         started = time.perf_counter()
         returncode, _stdout, stderr = _run_cancellable_process(
@@ -373,6 +386,7 @@ class GitCloner:
             env=env,
             timeout_seconds=self.clone_timeout_seconds,
             cancel_check=cancel_check,
+            deadline_monotonic=deadline_monotonic,
         )
         if returncode != 0:
             raise _classify_git_failure(stderr)

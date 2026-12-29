@@ -32,7 +32,7 @@ class SchemaDiagnostics(BaseModel):
     """PostgreSQL Alembic schema diagnostic summary."""
 
     alembic_revision: str | None = None
-    expected_revision: str = "0001_phase2_indexing"
+    expected_revision: str = "0002_job_attempt_token"
     migrated: bool = False
 
 
@@ -91,8 +91,8 @@ async def get_system_info(
             )
             schema_diag = SchemaDiagnostics(
                 alembic_revision=rev,
-                expected_revision="0001_phase2_indexing",
-                migrated=(rev == "0001_phase2_indexing"),
+                expected_revision="0002_job_attempt_token",
+                migrated=(rev == "0002_job_attempt_token"),
             )
         except (SQLAlchemyError, TimeoutError, OSError):
             pass

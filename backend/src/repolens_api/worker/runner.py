@@ -1,25 +1,30 @@
-"""Resilient Redis-backed worker runner with concurrency bounds, recovery, and reconciliation."""
+"""Resilient Redis-backed worker runner with independent maintenance, recovery, and fencing."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import socket
+import threading
+import time
 import uuid
 from datetime import timedelta
 
 from redis.exceptions import RedisError
 
 from repolens_api.core.config import Settings
+from repolens_api.core.exceptions import StaleAttemptError
 from repolens_api.db.base import utcnow
 from repolens_api.db.repository_store import (
     claim_job,
+    heartbeat_job,
     list_due_queued_jobs,
     recover_stale_jobs,
 )
 from repolens_api.db.session import Database
-from repolens_api.worker.pipeline import CloneStrategy, IndexingPipeline
+from repolens_api.worker.pipeline import AttemptControl, CloneStrategy, IndexingPipeline
 from repolens_api.worker.queue import QueuedMessage, RedisJobQueue
 
 logger = logging.getLogger(__name__)
@@ -58,7 +63,7 @@ class IndexingWorkerRunner:
         )
 
     def request_stop(self) -> None:
-        """Signal the worker loop to stop accepting new jobs and drain active ones."""
+        """Signal the worker loops to stop accepting new jobs and drain active ones."""
         self._stop_event.set()
 
     async def run_once_maintenance(self) -> None:
@@ -77,7 +82,8 @@ class IndexingWorkerRunner:
                 extra={"job_id": str(job_id), "outcome": outcome},
             )
             if outcome == "queued":
-                await self._queue.clear_dispatch_guard(job_id)
+                with contextlib.suppress(RedisError):
+                    await self._queue.clear_dispatch_guard(job_id)
 
         now = utcnow()
         stale_queued_before = now - timedelta(
@@ -110,67 +116,105 @@ class IndexingWorkerRunner:
             logger.warning("Failed to publish worker heartbeat to Redis")
 
     async def process_one_message(self, msg: QueuedMessage) -> None:
-        """Claim and execute a single Redis Stream message idempotently."""
+        """Claim and execute a single Redis Stream message with attempt-token fencing."""
         try:
             claimed = await self._db.run_in_session(
                 lambda session: claim_job(session, job_id=msg.job_id, worker_id=self.worker_id)
             )
-            if claimed is None:
+            if claimed is None or claimed.attempt_token is None:
                 await self._queue.ack_job(msg.message_id)
                 return
 
-            cancel_watcher = asyncio.create_task(self._watch_redis_cancel(msg.job_id))
+            attempt_token = claimed.attempt_token
+            control = AttemptControl(
+                job_id=msg.job_id,
+                attempt_token=attempt_token,
+                deadline_monotonic=time.monotonic() + self._settings.job_timeout_seconds,
+                abort_event=threading.Event(),
+            )
+
+            watcher_task = asyncio.create_task(
+                self._watch_job_heartbeat_and_cancel(control),
+                name=f"job-watch-{msg.job_id}",
+            )
             try:
-                result = await self._pipeline.execute_claimed_job(msg.job_id)
+                result = await self._pipeline.execute_claimed_job(
+                    msg.job_id,
+                    attempt_token=attempt_token,
+                    attempt_control=control,
+                )
                 logger.info(
                     "Finished indexing job attempt",
                     extra={
                         "job_id": str(msg.job_id),
+                        "attempt_token": str(attempt_token),
                         "final_status": result.final_status,
                         "snapshot_id": str(result.snapshot_id) if result.snapshot_id else None,
                         "error_code": result.error_code,
                     },
                 )
             finally:
-                cancel_watcher.cancel()
-                await asyncio.gather(cancel_watcher, return_exceptions=True)
+                watcher_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watcher_task
                 self._cancelled_jobs_cache.discard(msg.job_id)
                 await self._queue.clear_cancel_flag(msg.job_id)
                 await self._queue.ack_job(msg.message_id)
         finally:
             self._semaphore.release()
 
-    async def _watch_redis_cancel(self, job_id: uuid.UUID) -> None:
-        """Poll Redis cancel flag periodically while a job runs."""
-        while True:
-            if await self._queue.is_cancel_requested(job_id):
-                self._cancelled_jobs_cache.add(job_id)
+    async def _watch_job_heartbeat_and_cancel(self, control: AttemptControl) -> None:
+        """Keep DB heartbeat fresh during long stages and propagate cancel/ownership signals."""
+        hb_interval = max(1.0, self._settings.worker_heartbeat_interval_seconds)
+        last_hb = time.monotonic()
+        while not self._stop_event.is_set():
+            if await self._queue.is_cancel_requested(control.job_id):
+                self._cancelled_jobs_cache.add(control.job_id)
+                control.signal_abort("cancelled")
                 return
+
+            now_mono = time.monotonic()
+            if now_mono - last_hb >= hb_interval:
+                try:
+                    cancelled = await self._db.run_in_session(
+                        lambda session: heartbeat_job(
+                            session,
+                            job_id=control.job_id,
+                            attempt_token=control.attempt_token,
+                        )
+                    )
+                    last_hb = now_mono
+                    if cancelled:
+                        self._cancelled_jobs_cache.add(control.job_id)
+                        control.signal_abort("cancelled")
+                        return
+                except StaleAttemptError:
+                    control.signal_abort("stale")
+                    return
+                except Exception:
+                    logger.warning(
+                        "Periodic DB job heartbeat failed",
+                        extra={"job_id": str(control.job_id)},
+                    )
+
             await asyncio.sleep(0.5)
 
-    async def run_forever(self) -> None:
-        """Main worker loop until stop is requested."""
-        await self._queue.ensure_consumer_group()
-        logger.info(
-            "RepoLens indexing worker started",
-            extra={
-                "worker_id": self.worker_id,
-                "concurrency": self._settings.worker_concurrency,
-                "postgres_target": self._settings.database_target_label(),
-                "redis_target": self._settings.redis_target_label(),
-            },
-        )
-
-        last_maintenance = 0.0
+    async def _maintenance_loop(self) -> None:
+        """Run maintenance independently of execution slot availability."""
+        interval = self._settings.worker_heartbeat_interval_seconds
         while not self._stop_event.is_set():
-            now_mono = asyncio.get_running_loop().time()
-            if now_mono - last_maintenance >= self._settings.worker_heartbeat_interval_seconds:
-                try:
-                    await self.run_once_maintenance()
-                except Exception:
-                    logger.exception("Worker maintenance pass failed")
-                last_maintenance = now_mono
+            try:
+                await self.run_once_maintenance()
+            except Exception:
+                logger.exception("Worker maintenance pass failed")
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+            except TimeoutError:
+                continue
 
+    async def _consumer_loop(self) -> None:
+        """Acquire bounded execution slots and dispatch Redis Stream messages."""
+        while not self._stop_event.is_set():
             await self._semaphore.acquire()
             if self._stop_event.is_set():
                 self._semaphore.release()
@@ -203,14 +247,87 @@ class IndexingWorkerRunner:
                 self._semaphore.release()
                 continue
 
-            task = asyncio.create_task(self.process_one_message(messages[0]))
-            self._active_tasks.add(task)
-            task.add_done_callback(self._active_tasks.discard)
-
-        if self._active_tasks:
-            logger.info(
-                "Draining active indexing tasks before shutdown",
-                extra={"active_count": len(self._active_tasks)},
+            task = asyncio.create_task(
+                self.process_one_message(messages[0]),
+                name=f"job-exec-{messages[0].job_id}",
             )
-            await asyncio.gather(*self._active_tasks, return_exceptions=True)
-        logger.info("RepoLens indexing worker stopped", extra={"worker_id": self.worker_id})
+            self._active_tasks.add(task)
+            task.add_done_callback(self._on_job_task_done)
+
+    def _on_job_task_done(self, task: asyncio.Task[None]) -> None:
+        self._active_tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.error(
+                    "Unhandled exception in indexing worker job task",
+                    exc_info=(type(exc), exc, exc.__traceback__),
+                )
+
+    async def run_forever(self) -> None:
+        """Run independent maintenance and consumer loops until stop is requested."""
+        await self._queue.ensure_consumer_group()
+        logger.info(
+            "RepoLens indexing worker started",
+            extra={
+                "worker_id": self.worker_id,
+                "concurrency": self._settings.worker_concurrency,
+                "postgres_target": self._settings.database_target_label(),
+                "redis_target": self._settings.redis_target_label(),
+            },
+        )
+
+        maintenance_task = asyncio.create_task(
+            self._maintenance_loop(),
+            name="worker-maintenance",
+        )
+        consumer_task = asyncio.create_task(
+            self._consumer_loop(),
+            name="worker-consumer",
+        )
+        stop_wait_task = asyncio.create_task(
+            self._stop_event.wait(),
+            name="worker-stop-wait",
+        )
+
+        try:
+            done, _pending = await asyncio.wait(
+                {maintenance_task, consumer_task, stop_wait_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for finished in done:
+                if finished is not stop_wait_task and not finished.cancelled():
+                    exc = finished.exception()
+                    if exc is not None:
+                        logger.error(
+                            "Worker background loop exited unexpectedly",
+                            extra={"loop": finished.get_name()},
+                            exc_info=(type(exc), exc, exc.__traceback__),
+                        )
+            self.request_stop()
+
+            for bg_task in (maintenance_task, consumer_task, stop_wait_task):
+                if not bg_task.done():
+                    try:
+                        await asyncio.wait_for(bg_task, timeout=5.0)
+                    except TimeoutError:
+                        bg_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await bg_task
+                elif not bg_task.cancelled():
+                    _ = bg_task.exception()
+
+            if self._active_tasks:
+                logger.info(
+                    "Draining active indexing tasks before shutdown",
+                    extra={"active_count": len(self._active_tasks)},
+                )
+                results = await asyncio.gather(*list(self._active_tasks), return_exceptions=True)
+                for res in results:
+                    if isinstance(res, Exception) and not isinstance(res, asyncio.CancelledError):
+                        logger.error(
+                            "Active indexing task raised during shutdown drain",
+                            exc_info=(type(res), res, res.__traceback__),
+                        )
+        finally:
+            logger.info("RepoLens indexing worker stopped", extra={"worker_id": self.worker_id})
