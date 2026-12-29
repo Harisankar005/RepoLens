@@ -30,6 +30,25 @@ export interface PhaseCapability {
   summary: string;
 }
 
+export interface SchemaDiagnostics {
+  alembic_revision: string | null;
+  expected_revision: string;
+  migrated: boolean;
+}
+
+export interface WorkerDiagnosticItem {
+  worker_id: string;
+  active_jobs: number;
+  concurrency: number;
+  updated_at: string;
+}
+
+export interface WorkerDiagnostics {
+  active_workers: number;
+  total_concurrency: number;
+  workers: WorkerDiagnosticItem[];
+}
+
 export interface SystemInfoResponse {
   service: string;
   version: string;
@@ -38,6 +57,8 @@ export interface SystemInfoResponse {
   targets: Record<string, string>;
   integrations: Record<string, boolean>;
   capabilities: PhaseCapability[];
+  schema_info?: SchemaDiagnostics;
+  worker_info?: WorkerDiagnostics;
 }
 
 export interface SystemSnapshot {

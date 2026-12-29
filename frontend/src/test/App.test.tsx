@@ -1,7 +1,14 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App";
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
 
 describe("RepoLens App", () => {
   afterEach(() => {
@@ -12,77 +19,73 @@ describe("RepoLens App", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/health")) {
-        return new Response(
-          JSON.stringify({
-            status: "ok",
-            service: "RepoLens",
-            version: "0.1.0",
-            phase: "phase-1-foundation",
-            timestamp: "2026-12-27T00:00:00Z",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return jsonResponse({
+          status: "ok",
+          service: "RepoLens",
+          version: "0.2.0",
+          phase: "phase-2-repository-indexing",
+          timestamp: "2026-12-29T00:00:00Z",
+        });
       }
       if (url.endsWith("/ready")) {
-        return new Response(
-          JSON.stringify({
-            status: "ready",
-            service: "RepoLens",
-            version: "0.1.0",
-            timestamp: "2026-12-27T00:00:00Z",
-            checks: {
-              postgres: {
-                name: "postgres",
-                status: "ok",
-                latency_ms: 2.1,
-                detail: "Connected and pgvector extension verified.",
-                metadata: { pgvector_installed: true },
-              },
-              redis: {
-                name: "redis",
-                status: "ok",
-                latency_ms: 0.9,
-                detail: "Connected and PING succeeded.",
-                metadata: {},
-              },
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      return new Response(
-        JSON.stringify({
+        return jsonResponse({
+          status: "ready",
           service: "RepoLens",
-          version: "0.1.0",
-          phase: "phase-1-foundation",
-          environment: "test",
-          targets: {
-            postgres: "localhost:5432/repolens",
-            redis: "localhost:6379/0",
-          },
-          integrations: {
-            gemini_api_key_configured: false,
-            github_token_configured: false,
-          },
-          capabilities: [
-            {
-              id: "foundation-api",
-              name: "Control Plane, Liveness & Readiness Probes",
-              target_phase: "Phase 1",
-              status: "implemented",
-              summary: "FastAPI control plane.",
+          version: "0.2.0",
+          timestamp: "2026-12-29T00:00:00Z",
+          checks: {
+            postgres: {
+              name: "postgres",
+              status: "ok",
+              latency_ms: 2.1,
+              detail: "Connected and pgvector extension verified.",
+              metadata: { pgvector_installed: true },
             },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+            redis: {
+              name: "redis",
+              status: "ok",
+              latency_ms: 0.9,
+              detail: "Connected and PING succeeded.",
+              metadata: {},
+            },
+          },
+        });
+      }
+      if (url.includes("/api/v1/repositories")) {
+        return jsonResponse({ items: [], total: 0, limit: 50, offset: 0 });
+      }
+      return jsonResponse({
+        service: "RepoLens",
+        version: "0.2.0",
+        phase: "phase-2-repository-indexing",
+        environment: "test",
+        targets: {
+          postgres: "localhost:5432/repolens",
+          redis: "localhost:6379/0",
+        },
+        integrations: {
+          gemini_api_key_configured: false,
+          github_token_configured: false,
+        },
+        capabilities: [
+          {
+            id: "foundation-api",
+            name: "Control Plane, Liveness & Readiness Probes",
+            target_phase: "Phase 1",
+            status: "implemented",
+            summary: "FastAPI control plane.",
+          },
+        ],
+      });
     });
 
     vi.stubGlobal("fetch", fetchMock);
 
     render(<App />);
 
-    expect(screen.getByRole("heading", { level: 1, name: /RepoLens Control Plane/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: /RepoLens Control Plane/i }),
+    ).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText(/Online/i)).toBeInTheDocument();
@@ -101,6 +104,211 @@ describe("RepoLens App", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(/Backend Connection Failed/i);
+    });
+  });
+
+  it("displays repository metrics, language distribution, files, and symbols from live endpoints", async () => {
+    const repoId = "11111111-1111-1111-1111-111111111111";
+    const snapId = "22222222-2222-2222-2222-222222222222";
+    const jobId = "33333333-3333-3333-3333-333333333333";
+
+    const repoSummary = {
+      id: repoId,
+      canonical_url: "https://github.com/pallets/flask",
+      owner: "pallets",
+      name: "flask",
+      default_branch: "main",
+      latest_snapshot_id: snapId,
+      latest_snapshot: {
+        id: snapId,
+        repository_id: repoId,
+        commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+        branch_or_ref: "main",
+        status: "completed",
+        parser_config_version: "ts-0.24-v1",
+        chunk_config: { max_chars: 1800 },
+        file_count: 12,
+        skipped_file_count: 2,
+        failed_file_count: 0,
+        chunk_count: 34,
+        symbol_count: 19,
+        total_source_bytes: 4096,
+        clone_duration_ms: 420,
+        parse_duration_ms: 150,
+        persist_duration_ms: 80,
+        started_at: "2026-12-29T00:00:00Z",
+        completed_at: "2026-12-29T00:00:02Z",
+        created_at: "2026-12-29T00:00:00Z",
+      },
+      latest_job: {
+        id: jobId,
+        repository_id: repoId,
+        snapshot_id: snapId,
+        requested_ref: "main",
+        resolved_commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+        status: "completed",
+        current_stage: "completed",
+        attempt_count: 1,
+        max_attempts: 3,
+        cancel_requested: false,
+        discovered_files: 12,
+        processed_files: 12,
+        produced_chunks: 34,
+        extracted_symbols: 19,
+        elapsed_seconds: 2.0,
+        error_code: null,
+        error_message: null,
+        retryable: false,
+        worker_id: "worker-1",
+        heartbeat_at: null,
+        next_retry_at: null,
+        started_at: "2026-12-29T00:00:00Z",
+        completed_at: "2026-12-29T00:00:02Z",
+        created_at: "2026-12-29T00:00:00Z",
+        updated_at: "2026-12-29T00:00:02Z",
+      },
+      created_at: "2026-12-29T00:00:00Z",
+      updated_at: "2026-12-29T00:00:02Z",
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "RepoLens",
+          version: "0.2.0",
+          phase: "phase-2-repository-indexing",
+          timestamp: "2026-12-29T00:00:00Z",
+        });
+      }
+      if (url.endsWith("/ready")) {
+        return jsonResponse({
+          status: "ready",
+          service: "RepoLens",
+          version: "0.2.0",
+          timestamp: "2026-12-29T00:00:00Z",
+          checks: {},
+        });
+      }
+      if (url.endsWith("/api/v1/system/info")) {
+        return jsonResponse({
+          service: "RepoLens",
+          version: "0.2.0",
+          phase: "phase-2-repository-indexing",
+          environment: "test",
+          targets: { postgres: "localhost:5432/repolens", redis: "localhost:6379/0" },
+          integrations: { gemini_api_key_configured: false, github_token_configured: false },
+          capabilities: [],
+        });
+      }
+      if (url.includes(`/api/v1/repositories/${repoId}/files`)) {
+        return jsonResponse({
+          snapshot_id: snapId,
+          items: [
+            {
+              id: "f1",
+              snapshot_id: snapId,
+              path: "src/flask/app.py",
+              language: "python",
+              size_bytes: 2048,
+              content_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              line_count: 85,
+              parse_status: "parsed_ast",
+              parse_error: null,
+              created_at: "2026-12-29T00:00:00Z",
+            },
+          ],
+          total: 1,
+          limit: 25,
+          offset: 0,
+        });
+      }
+      if (url.includes(`/api/v1/repositories/${repoId}/symbols`)) {
+        return jsonResponse({
+          snapshot_id: snapId,
+          items: [
+            {
+              id: "s1",
+              snapshot_id: snapId,
+              file_id: "f1",
+              file_path: "src/flask/app.py",
+              language: "python",
+              name: "Flask",
+              qualified_name: "Flask",
+              symbol_type: "class",
+              scope: null,
+              signature: "class Flask(App)",
+              docstring: null,
+              start_line: 10,
+              end_line: 80,
+              start_byte: 100,
+              end_byte: 1900,
+              metadata: {},
+              created_at: "2026-12-29T00:00:00Z",
+            },
+          ],
+          total: 1,
+          limit: 25,
+          offset: 0,
+        });
+      }
+      if (url.endsWith(`/api/v1/repositories/${repoId}`)) {
+        return jsonResponse({
+          repository: repoSummary,
+          language_distribution: [
+            { language: "python", file_count: 12, line_count: 600, total_bytes: 4096 },
+          ],
+        });
+      }
+      return jsonResponse({ items: [repoSummary], total: 1, limit: 50, offset: 0 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("src/flask/app.py").length).toBeGreaterThanOrEqual(1);
+    });
+
+    expect(screen.getByText("Indexed Repositories (1)")).toBeInTheDocument();
+    expect(screen.getByText("abcdef1234567890abcdef1234567890abcdef12")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Symbols \(1\)/i }));
+    await waitFor(() => {
+      expect(screen.getByText("class Flask(App)")).toBeInTheDocument();
+    });
+  });
+
+  it("validates invalid repository URLs before submitting", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/v1/repositories")) {
+          return jsonResponse({ items: [], total: 0, limit: 50, offset: 0 });
+        }
+        return jsonResponse({
+          status: "ok",
+          service: "RepoLens",
+          version: "0.2.0",
+          phase: "p2",
+          timestamp: "2026-12-29T00:00:00Z",
+          checks: {},
+          targets: { postgres: "x", redis: "y" },
+          integrations: {},
+          capabilities: [],
+        });
+      }),
+    );
+
+    render(<App />);
+    const input = screen.getByLabelText(/GitHub Repository URL/i);
+    fireEvent.change(input, { target: { value: "file:///etc/passwd" } });
+    fireEvent.click(screen.getByRole("button", { name: /Index Repository/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/Only public https:\/\/github\.com/i);
     });
   });
 });

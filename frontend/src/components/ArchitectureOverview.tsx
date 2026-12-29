@@ -19,9 +19,9 @@ const FALLBACK_CAPABILITIES: PhaseCapability[] = [
     id: "ast-indexing",
     name: "GitHub Ingestion & Tree-sitter AST Indexing",
     target_phase: "Phase 2",
-    status: "planned",
+    status: "implemented",
     summary:
-      "Repository cloning, AST-aware structural chunking, and Redis-backed async indexing jobs.",
+      "Secure shallow Git cloning, Python/JS/TS/TSX/Go AST parsing, deterministic structural chunking, and Redis-backed async worker.",
   },
   {
     id: "hybrid-rag",
@@ -56,8 +56,8 @@ export function ArchitectureOverview({ capabilities }: ArchitectureOverviewProps
         Subsystem Implementation Status
       </h2>
       <p className="text-secondary mt-1 text-sm">
-        Phase 1 establishes the infrastructure and observability foundation; subsequent capabilities
-        remain explicitly marked as planned until built and verified.
+        Phases 1 and 2 are active and verified; Phase 3–5 capabilities remain explicitly marked as
+        planned until implemented and tested.
       </p>
 
       <ul className="mt-5 grid gap-3 md:grid-cols-2">

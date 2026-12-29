@@ -1,16 +1,37 @@
 import { useCallback, useEffect, useState } from "react";
 
+import {
+  cancelIndexingJob,
+  listRepositories,
+  reindexRepository,
+  type RepositorySummary,
+  submitRepository,
+} from "./api/repositories";
 import { fetchSystemSnapshot, type SystemSnapshot } from "./api/system";
 import { ArchitectureOverview } from "./components/ArchitectureOverview";
 import { Header } from "./components/Header";
+import { RepoSubmissionForm } from "./components/RepoSubmissionForm";
+import { RepositoryDetailPanel } from "./components/RepositoryDetailPanel";
+import { RepositoryList } from "./components/RepositoryList";
 import { SystemStatusPanel } from "./components/SystemStatusPanel";
+
+const POLL_INTERVAL_MS = 1500;
 
 export function App() {
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loadingSystem, setLoadingSystem] = useState<boolean>(true);
+
+  const [repositories, setRepositories] = useState<RepositorySummary[]>([]);
+  const [repoTotal, setRepoTotal] = useState<number>(0);
+  const [loadingRepos, setLoadingRepos] = useState<boolean>(false);
+  const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [actionPendingId, setActionPendingId] = useState<string | null>(null);
+  const [detailRefreshToken, setDetailRefreshToken] = useState<number>(0);
 
   const loadSnapshot = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
+    setLoadingSystem(true);
     try {
       const next = await fetchSystemSnapshot(signal);
       setSnapshot(next);
@@ -21,7 +42,30 @@ export function App() {
       throw err;
     } finally {
       if (!signal?.aborted) {
-        setLoading(false);
+        setLoadingSystem(false);
+      }
+    }
+  }, []);
+
+  const loadRepositories = useCallback(async (signal?: AbortSignal) => {
+    setLoadingRepos(true);
+    try {
+      const res = await listRepositories({ limit: 50, offset: 0 }, signal);
+      setRepositories(res.items);
+      setRepoTotal(res.total);
+      setSelectedRepoId((current) => {
+        if (current && res.items.some((r) => r.id === current)) {
+          return current;
+        }
+        return res.items[0]?.id ?? null;
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingRepos(false);
       }
     }
   }, []);
@@ -29,8 +73,80 @@ export function App() {
   useEffect(() => {
     const controller = new AbortController();
     void loadSnapshot(controller.signal);
+    void loadRepositories(controller.signal);
     return () => controller.abort();
-  }, [loadSnapshot]);
+  }, [loadSnapshot, loadRepositories]);
+
+  const hasActiveJobs = repositories.some(
+    (r) => r.latest_job?.status === "queued" || r.latest_job?.status === "running",
+  );
+
+  useEffect(() => {
+    if (!hasActiveJobs) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const res = await listRepositories({ limit: 50, offset: 0 }, controller.signal);
+          setRepositories(res.items);
+          setRepoTotal(res.total);
+          setDetailRefreshToken((t) => t + 1);
+        } catch {
+          // Ignore transient polling errors or aborts; next tick retries.
+        }
+      })();
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [hasActiveJobs]);
+
+  async function handleSubmitRepo(url: string, branchOrRef?: string) {
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const res = await submitRepository(url, branchOrRef);
+      setSelectedRepoId(res.repository.id);
+      await loadRepositories();
+      setDetailRefreshToken((t) => t + 1);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Failed to submit repository.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleReindex(repoId: string) {
+    setActionPendingId(repoId);
+    setSubmitError(null);
+    try {
+      await reindexRepository(repoId);
+      setSelectedRepoId(repoId);
+      await loadRepositories();
+      setDetailRefreshToken((t) => t + 1);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Failed to trigger reindex.");
+    } finally {
+      setActionPendingId(null);
+    }
+  }
+
+  async function handleCancelJob(jobId: string) {
+    setActionPendingId(jobId);
+    try {
+      await cancelIndexingJob(jobId);
+      await loadRepositories();
+      setDetailRefreshToken((t) => t + 1);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Failed to cancel indexing job.");
+    } finally {
+      setActionPendingId(null);
+    }
+  }
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -42,15 +158,43 @@ export function App() {
             RepoLens Control Plane
           </h1>
           <p className="text-secondary mt-1 max-w-3xl text-sm">
-            AST-aware codebase indexing, hybrid pgvector + lexical retrieval, and citation-backed
-            RAG workspace. Phase 1 verifies live API, PostgreSQL (<code className="font-mono">pgvector</code>),
-            and Redis readiness.
+            AST-aware codebase intelligence engine. Submit public GitHub repositories for isolated
+            shallow cloning, Tree-sitter AST parsing, deterministic structural chunking, and live
+            file &amp; symbol exploration.
           </p>
         </div>
 
+        <RepoSubmissionForm
+          submitting={submitting}
+          error={submitError}
+          onSubmit={handleSubmitRepo}
+        />
+
+        <RepositoryList
+          repositories={repositories}
+          total={repoTotal}
+          selectedRepoId={selectedRepoId}
+          loading={loadingRepos}
+          actionPendingId={actionPendingId}
+          onSelect={(repoId) => {
+            setSelectedRepoId(repoId);
+            setDetailRefreshToken((t) => t + 1);
+          }}
+          onReindex={handleReindex}
+          onCancelJob={handleCancelJob}
+          onRefresh={() => {
+            void loadRepositories();
+            setDetailRefreshToken((t) => t + 1);
+          }}
+        />
+
+        {selectedRepoId && (
+          <RepositoryDetailPanel repoId={selectedRepoId} refreshToken={detailRefreshToken} />
+        )}
+
         <SystemStatusPanel
           snapshot={snapshot}
-          loading={loading}
+          loading={loadingSystem}
           onRefresh={() => void loadSnapshot()}
         />
 
@@ -58,7 +202,7 @@ export function App() {
       </main>
 
       <footer className="mx-auto w-full max-w-6xl px-6 py-6 text-xs text-secondary">
-        RepoLens · Open-Source Codebase Intelligence · Phase 1 Foundation
+        RepoLens · Open-Source Codebase Intelligence · Phase 2 Repository Ingestion &amp; AST Indexing
       </footer>
     </div>
   );

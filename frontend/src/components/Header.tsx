@@ -17,12 +17,17 @@ export function Header() {
           <div>
             <span className="text-lg font-semibold tracking-tight">RepoLens</span>
             <p className="text-secondary text-xs">
-              AI Codebase Intelligence Engine · Phase 1 Foundation
+              AI Codebase Intelligence Engine · Phase 2 AST Indexing
             </p>
           </div>
         </div>
         <nav aria-label="Primary">
           <ul className="flex items-center gap-5 text-sm font-medium">
+            <li>
+              <a href="#repositories" className="hover:underline">
+                Repositories
+              </a>
+            </li>
             <li>
               <a href="#diagnostics" className="hover:underline">
                 System Diagnostics

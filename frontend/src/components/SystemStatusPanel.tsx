@@ -135,6 +135,34 @@ export function SystemStatusPanel({ snapshot, loading, onRefresh }: SystemStatus
           ))}
         </div>
       )}
+
+      {snapshot?.systemInfo && (snapshot.systemInfo.schema_info || snapshot.systemInfo.worker_info) && (
+        <div className="mt-5 grid gap-4 sm:grid-cols-2">
+          {snapshot.systemInfo.schema_info && (
+            <div className="surface-muted rounded-lg p-4">
+              <span className="text-secondary text-xs font-medium uppercase tracking-wider">
+                Schema Migration
+              </span>
+              <p className="mt-1.5 font-mono text-xs">
+                {snapshot.systemInfo.schema_info.alembic_revision
+                  ? `Revision: ${snapshot.systemInfo.schema_info.alembic_revision}`
+                  : "Not migrated"}
+              </p>
+            </div>
+          )}
+          {snapshot.systemInfo.worker_info && (
+            <div className="surface-muted rounded-lg p-4">
+              <span className="text-secondary text-xs font-medium uppercase tracking-wider">
+                Indexing Workers
+              </span>
+              <p className="mt-1.5 font-mono text-xs">
+                {snapshot.systemInfo.worker_info.active_workers} active ·{" "}
+                {snapshot.systemInfo.worker_info.total_concurrency} concurrency slots
+              </p>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }
