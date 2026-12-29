@@ -194,7 +194,7 @@ def test_deterministic_chunking_preserves_ast_boundaries_and_splits_oversized() 
         "def small_fn(x: int) -> int:\n"
         "    return x * 2\n\n"
         "class LargeRepo:\n"
-        '    """A sufficiently detailed class docstring to exceed the test max_chars threshold."""\n'
+        '    """Detailed class docstring exceeding the test max_chars threshold."""\n'
         "    def m1(self, first_arg: str, second_arg: str) -> int:\n"
         '        """First method docstring."""\n'
         "        return len(first_arg) + len(second_arg)\n"
