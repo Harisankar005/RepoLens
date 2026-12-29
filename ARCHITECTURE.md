@@ -68,11 +68,14 @@ This document defines the architecture of RepoLens, explicitly distinguishing **
 8. **Persist Immutable Snapshot (`worker`):** Within a single PostgreSQL transaction, insert `files`, `code_chunks`, and `symbols` under a `snapshots` row, flip `snapshots.status = 'completed'`, update `repositories.latest_snapshot_id`, and transition `indexing_jobs.status = 'completed'`. A `BEFORE UPDATE` PostgreSQL trigger (`trg_snapshots_immutable_completed`) prevents mutation of any completed snapshot.
 9. **Finalize & Clean Workspace (`worker`):** Guaranteed recursive workspace deletion (`onexc` read-only `.git` pack cleanup) on success, failure, timeout, or cooperative cancellation.
 
-### Delivery Semantics & Failure Recovery
+### Delivery Semantics, Ownership Fencing & Failure Recovery
 
-- **Delivery Guarantee:** **At-least-once** Redis Streams delivery paired with **idempotent PostgreSQL atomic claiming** (`SELECT ... FOR UPDATE SKIP LOCKED`) and **transactional snapshot publication**. Duplicate Redis messages cannot start concurrent executions or corrupt committed snapshots.
+- **Delivery Guarantee:** **At-least-once** Redis Streams delivery paired with **idempotent PostgreSQL atomic claiming** (`SELECT ... FOR UPDATE SKIP LOCKED`) and **job-attempt ownership fencing** (`attempt_token` UUID).
+- **Attempt Ownership Fencing:** Every `claim_job` issues a fresh `attempt_token` UUID stored on `indexing_jobs`. All progress updates, heartbeats, failure/retry transitions, cancellation finalizations, and atomic snapshot publications require `(id = job_id AND status = 'running' AND attempt_token = token)`. Stale, timed-out, or superseded attempts raise `StaleAttemptError` and cannot modify job state or overwrite `repositories.latest_snapshot_id`. Snapshot publication locks `indexing_jobs FOR UPDATE` and verifies both `attempt_token` and `cancel_requested = false` within the same transaction before inserting any snapshot rows.
+- **Deadline & Cancellation Propagation:** Each attempt carries an `AttemptControl` (`threading.Event` + monotonic deadline) propagated into Git subprocess `proc.kill()`, `discover_eligible_files` per-entry checks, per-file AST parse checks, and PostgreSQL `SET LOCAL statement_timeout` during persistence. Note: `git clone` is hard-killed as an isolated OS subprocess, whereas in-process Tree-sitter C parsing on a single bounded file (`<= 512 KiB`) completes at the next file boundary if a timeout fires mid-call while `attempt_token` fencing guarantees zero late writes.
+- **Independent Maintenance Loop:** `IndexingWorkerRunner` runs `_maintenance_loop` (worker Redis heartbeats, stale-job recovery, DB-to-Redis reconciliation) independently of the semaphore-bounded `_consumer_loop`, ensuring heartbeats and recovery continue even when all concurrency slots are occupied.
 - **Transient vs. Permanent Failures:** Infrastructure failures (clone timeouts, transient network errors, worker crashes) trigger exponential backoff retries up to `max_attempts`; validation errors, SSRF blocks, repository-not-found errors, and limit violations fail immediately (`retryable=false`).
-- **Stale-Job Recovery:** Worker heartbeats update `indexing_jobs.heartbeat_at`. Expired running jobs are recovered via `recover_stale_jobs`, marking any incomplete `'indexing'` snapshot `'failed'` while leaving `repositories.latest_snapshot_id` pointing to the prior successful snapshot.
+- **Stale-Job Recovery:** Worker heartbeats update `indexing_jobs.heartbeat_at`. Expired running jobs are recovered via `recover_stale_jobs`, clearing `attempt_token` to fence out the dead worker and marking any incomplete `'indexing'` snapshot `'failed'` while leaving `repositories.latest_snapshot_id` pointing to the prior successful snapshot.
 
 ---
 
@@ -94,7 +97,7 @@ This document defines the architecture of RepoLens, explicitly distinguishing **
 *(Implemented in Phase 2 — FastAPI handles HTTP validation and queries; `repolens-worker` runs cloning and Tree-sitter parsing independently with bounded concurrency.)*
 
 ### ADR-003: Tree-sitter AST Chunking over Fixed Token Sliding Windows
-*(Implemented in Phase 2 — AST-aware chunking achieved 100.0% preservation of eligible declarations <=1,800 chars and 0.0% mid-declaration boundary splits across Go, Python, and TypeScript benchmarks vs. 87.71%–93.52% preservation and 19.56%–67.86% mid-declaration splits for fixed-size windows.)*
+*(Implemented in Phase 2 — AST-aware chunking achieved 100.0% preservation of eligible declarations <=1,800 chars [93.98%–97.56% across all declarations including oversized] and 0.0% mid-declaration boundary splits across Go, Python, and TypeScript benchmarks vs. 87.71%–93.52% eligible preservation [82.79%–88.11% overall] and 19.56%–67.86% mid-declaration splits for fixed-size windows.)*
 
 ### ADR-004: Hybrid Dense + Lexical Retrieval with RRF (Phase 3+)
 *(Planned for Phase 3.)*
@@ -129,4 +132,4 @@ This document defines the architecture of RepoLens, explicitly distinguishing **
 
 - `git` runs with `GIT_ALLOW_PROTOCOL=https`, `protocol.file.allow=never`, `core.symlinks=false`, `submodule.recurse=false`, `GIT_LFS_SKIP_SMUDGE=1`, and `http.followRedirects=false`.
 - Hard resource caps prevent repository bombs: 150 MiB checkout size, 5,000 eligible files, 512 KiB per file, 50 MiB total indexed text, 120s clone timeout, 60s parse timeout, 300s job timeout.
-- Memory cap (`REPOLENS_PARSE_MEMORY_LIMIT_MB`) is tracked via `tracemalloc` in benchmarks; strict OS-level `RLIMIT_AS` process enforcement is not applied on Windows threads inside the shared worker process.
+- Memory cap (`REPOLENS_PARSE_MEMORY_LIMIT_MB`) is tracked via `tracemalloc` (Python heap) and OS peak RSS in benchmarks; strict OS-level `RLIMIT_AS` process enforcement is not applied to individual worker threads inside the shared worker process (hard process termination is applied to the `git clone` subprocess, while in-process parsing relies on `abort_event` + `attempt_token` fencing and `512 KiB` per-file bounds).

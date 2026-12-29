@@ -211,6 +211,49 @@ def _percentile(values: list[int], q: float) -> float:
     return float(ordered[idx])
 
 
+def _get_peak_process_rss_mib() -> float:
+    """Return peak process resident set size (MiB) via OS APIs (Windows & POSIX)."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class _ProcessMemoryCounters(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        counters = _ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.K32GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_ProcessMemoryCounters),
+            wintypes.DWORD,
+        ]
+        kernel32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+        handle = kernel32.GetCurrentProcess()
+        if kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return round(counters.PeakWorkingSetSize / (1024 * 1024), 3)
+        return 0.0
+
+    import resource
+
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    # Linux ru_maxrss is in KiB; macOS is in bytes.
+    divisor = (1024 * 1024) if sys.platform == "darwin" else 1024
+    return round(usage.ru_maxrss / divisor, 3)
+
+
 def _evaluate_chunking_comparison(
     *,
     eligible_files: list[Any],
@@ -230,6 +273,7 @@ def _evaluate_chunking_comparison(
 
     eligible_decl_count = 0
     oversized_decl_count = 0
+    non_eligible_symbols_count = 0
     ast_preserved_decls = 0
     baseline_preserved_decls = 0
 
@@ -272,6 +316,7 @@ def _evaluate_chunking_comparison(
             baseline_chunk_sizes.append(len(f.raw_bytes[s_b:e_b].decode("utf-8", errors="replace")))
 
         decls = [s for s in parsed.symbols if s.symbol_type in ELIGIBLE_DECLARATION_TYPES]
+        non_eligible_symbols_count += len(parsed.symbols) - len(decls)
         eligible_spans: list[tuple[int, int]] = []
         for d in decls:
             d_chars = len(f.raw_bytes[d.start_byte : d.end_byte].decode("utf-8", errors="replace"))
@@ -299,18 +344,25 @@ def _evaluate_chunking_comparison(
                     if any(ds < boundary < de for ds, de in eligible_spans):
                         baseline_split_inside_decl += 1
 
+    all_decl_count = eligible_decl_count + oversized_decl_count
     return {
         "eligibility_rules": {
             "eligible_symbol_types": sorted(ELIGIBLE_DECLARATION_TYPES),
             "max_declaration_chars_for_preservation": chunk_config.max_chars,
             "oversized_declarations_count": oversized_decl_count,
             "eligible_declarations_count": eligible_decl_count,
+            "all_declarations_count": all_decl_count,
+            "non_eligible_symbols_count": non_eligible_symbols_count,
         },
         "ast_aware": {
             "chunk_count": len(ast_chunk_sizes),
             "preserved_declarations_count": ast_preserved_decls,
             "preserved_declarations_pct": round(
                 (ast_preserved_decls / eligible_decl_count * 100.0) if eligible_decl_count else 0.0,
+                2,
+            ),
+            "overall_preserved_declarations_pct": round(
+                (ast_preserved_decls / all_decl_count * 100.0) if all_decl_count else 0.0,
                 2,
             ),
             "interior_boundaries_count": ast_interior_boundaries,
@@ -335,6 +387,10 @@ def _evaluate_chunking_comparison(
                 (baseline_preserved_decls / eligible_decl_count * 100.0)
                 if eligible_decl_count
                 else 0.0,
+                2,
+            ),
+            "overall_preserved_declarations_pct": round(
+                (baseline_preserved_decls / all_decl_count * 100.0) if all_decl_count else 0.0,
                 2,
             ),
             "interior_boundaries_count": baseline_interior_boundaries,
@@ -373,6 +429,7 @@ def _benchmark_single_repo(
 
     run_records: list[dict[str, Any]] = []
     chunk_signatures_per_run: list[str] = []
+    full_output_signatures_per_run: list[str] = []
     comparison_summary: dict[str, Any] | None = None
 
     for run_idx in range(1, runs + 1):
@@ -479,11 +536,22 @@ def _benchmark_single_repo(
             parse_chunk_ms = (time.perf_counter() - parse_started) * 1000.0
             _, peak_mem_bytes = tracemalloc.get_traced_memory()
             tracemalloc.stop()
+            peak_rss_mib = _get_peak_process_rss_mib()
 
             digest = hashlib.sha256(
                 "|".join(c.chunk_uid for c in chunk_inputs).encode("utf-8")
             ).hexdigest()
             chunk_signatures_per_run.append(digest)
+
+            full_payload = {
+                "files": [asdict(fi) for fi in file_inputs],
+                "chunks": [asdict(ci) for ci in chunk_inputs],
+                "symbols": [asdict(si) for si in symbol_inputs],
+            }
+            full_digest = hashlib.sha256(
+                json.dumps(full_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            full_output_signatures_per_run.append(full_digest)
 
             if comparison_summary is None:
                 comparison_summary = _evaluate_chunking_comparison(
@@ -558,7 +626,9 @@ def _benchmark_single_repo(
                     "parse_throughput_lines_per_sec": round(total_lines / parse_sec, 1),
                     "end_to_end_throughput_files_per_sec": round(parsed_ok / total_sec, 2),
                     "peak_tracemalloc_mib": round(peak_mem_bytes / (1024 * 1024), 3),
+                    "peak_process_rss_mib": peak_rss_mib,
                     "chunk_digest": digest,
+                    "full_output_digest": full_digest,
                 }
             )
 
@@ -584,6 +654,7 @@ def _benchmark_single_repo(
             "symbols_extracted": last["symbols_extracted"],
         },
         "repeat_run_deterministic": len(set(chunk_signatures_per_run)) == 1,
+        "repeat_run_full_output_deterministic": len(set(full_output_signatures_per_run)) == 1,
         "summary_median": {
             "clone_ms": _med("clone_ms"),
             "clone_stdev_ms": _stdev("clone_ms"),
@@ -598,6 +669,7 @@ def _benchmark_single_repo(
             "parse_throughput_lines_per_sec": _med("parse_throughput_lines_per_sec"),
             "end_to_end_throughput_files_per_sec": _med("end_to_end_throughput_files_per_sec"),
             "peak_tracemalloc_mib": _med("peak_tracemalloc_mib"),
+            "peak_process_rss_mib": _med("peak_process_rss_mib"),
         },
         "runs": run_records,
         "ast_vs_fixed_baseline": comparison_summary,
@@ -635,7 +707,9 @@ def _collect_environment_metadata(settings: Settings) -> dict[str, Any]:
         "chunk_max_chars": settings.chunk_max_chars,
         "chunk_min_chars": settings.chunk_min_chars,
         "chunk_overlap_chars": settings.chunk_overlap_chars,
-        "memory_scope": "tracemalloc.get_traced_memory()[1] during AST parse+chunk phase",
+        "memory_scope": (
+            "tracemalloc peak Python heap during AST parse+chunk AND OS peak process RSS"
+        ),
     }
 
 
@@ -715,11 +789,17 @@ def main() -> None:
                 "parse_lines_per_sec",
                 "e2e_files_per_sec",
                 "peak_tracemalloc_mib",
-                "ast_preserved_decls_pct",
-                "baseline_preserved_decls_pct",
+                "peak_process_rss_mib",
+                "eligible_decls",
+                "oversized_decls",
+                "ast_preserved_eligible_pct",
+                "baseline_preserved_eligible_pct",
+                "ast_preserved_overall_pct",
+                "baseline_preserved_overall_pct",
                 "ast_split_inside_decl_pct",
                 "baseline_split_inside_decl_pct",
-                "deterministic",
+                "chunk_uid_deterministic",
+                "full_output_deterministic",
             ]
         )
         for item in results:
@@ -727,6 +807,7 @@ def main() -> None:
             counts = item["measured_counts"]
             med = item["summary_median"]
             cmp_data = item["ast_vs_fixed_baseline"]
+            rules = cmp_data["eligibility_rules"]
             writer.writerow(
                 [
                     repo_meta["size_tier"],
@@ -751,11 +832,17 @@ def main() -> None:
                     med["parse_throughput_lines_per_sec"],
                     med["end_to_end_throughput_files_per_sec"],
                     med["peak_tracemalloc_mib"],
+                    med["peak_process_rss_mib"],
+                    rules["eligible_declarations_count"],
+                    rules["oversized_declarations_count"],
                     cmp_data["ast_aware"]["preserved_declarations_pct"],
                     cmp_data["fixed_size_baseline"]["preserved_declarations_pct"],
+                    cmp_data["ast_aware"]["overall_preserved_declarations_pct"],
+                    cmp_data["fixed_size_baseline"]["overall_preserved_declarations_pct"],
                     cmp_data["ast_aware"]["boundaries_inside_decl_pct"],
                     cmp_data["fixed_size_baseline"]["boundaries_inside_decl_pct"],
                     item["repeat_run_deterministic"],
+                    item["repeat_run_full_output_deterministic"],
                 ]
             )
 
