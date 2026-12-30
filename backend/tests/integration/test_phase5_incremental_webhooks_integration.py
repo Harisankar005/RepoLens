@@ -2,25 +2,37 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import os
 import subprocess
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import func, select
+from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
+from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy import func, select, text
 
 from repolens_api.ai.embeddings import DeterministicTestEmbeddingProvider
+from repolens_api.api.dependencies import get_database, get_job_queue
 from repolens_api.core.config import Settings
-from repolens_api.core.exceptions import ConflictError
+from repolens_api.core.exceptions import ConflictError, StaleAttemptError
+from repolens_api.db.base import utcnow
 from repolens_api.db.embedding_store import (
     claim_embedding_job,
     create_embedding_job,
     get_snapshot_embedding_state,
+    parse_pgvector_literal,
+    request_embedding_job_cancellation,
 )
 from repolens_api.db.models import (
     ChunkEmbedding,
@@ -28,8 +40,10 @@ from repolens_api.db.models import (
     GraphEdge,
     GraphNode,
     IndexedFile,
+    IndexingJob,
     Snapshot,
     Symbol,
+    WebhookDelivery,
 )
 from repolens_api.db.repository_store import (
     claim_job,
@@ -38,6 +52,8 @@ from repolens_api.db.repository_store import (
     delete_snapshot_safely,
     get_job,
     get_repository,
+    mark_job_failed_or_retry,
+    recover_stale_jobs,
     request_job_cancellation,
     set_snapshot_retention_protection,
     upsert_repository,
@@ -46,11 +62,14 @@ from repolens_api.db.session import Database
 from repolens_api.db.webhook_store import ingest_github_webhook_event
 from repolens_api.graph.analysis import analyze_impact, get_graph_summary
 from repolens_api.ingestion import GitCloner
+from repolens_api.main import create_app
 from repolens_api.rag.generator import DeterministicTestGenerationProvider
 from repolens_api.rag.service import RagService
 from repolens_api.retrieval.service import HybridRetriever
 from repolens_api.worker.embedding_pipeline import EmbeddingPipeline
 from repolens_api.worker.pipeline import IndexingPipeline
+from repolens_api.worker.queue import RedisJobQueue
+from repolens_api.worker.runner import IndexingWorkerRunner
 
 pytestmark = pytest.mark.skipif(
     os.getenv("RUN_INTEGRATION_TESTS") != "1",
@@ -433,6 +452,77 @@ async def test_incremental_equivalence_embedding_reuse_and_rag_graph_after_chang
         assert eres2.final_status == "completed"
         assert eres2.cache_hits >= 1  # unchanged client.ts & unchanged_caller.py reused from cache!
 
+        # Deterministic embedding equivalence check (distinct from source/index equivalence):
+        # Embed full-rebuild snapshot under a fresh config_version so it computes every vector
+        # without cache hits, then compare every vector against the incremental cached vectors.
+        full_emb_settings = Settings(
+            embedding_provider="deterministic_test",
+            embedding_model=settings.embedding_model,
+            embedding_dimensions=settings.embedding_dimensions,
+            embedding_config_version=f"emb-full-{uuid.uuid4().hex[:8]}",
+            snapshot_retention_count=5,
+        )
+        with db.session_scope() as session:
+            ejob_full = create_embedding_job(
+                session,
+                repository_id=repo_full_id,
+                snapshot_id=snap2_full_id,
+                model_name=full_emb_settings.embedding_model,
+                dimensions=full_emb_settings.embedding_dimensions,
+                config_version=full_emb_settings.embedding_config_version,
+                max_attempts=2,
+            )
+            claimed_ef = claim_embedding_job(session, job_id=ejob_full.id, worker_id="it-emb-full")
+            assert claimed_ef is not None and claimed_ef.attempt_token is not None
+            ef_id, ef_tok = claimed_ef.id, claimed_ef.attempt_token
+        emb_pipe_full = EmbeddingPipeline(
+            settings=full_emb_settings,
+            db=db,
+            provider_factory=lambda s: DeterministicTestEmbeddingProvider(
+                model_name=s.embedding_model,
+                dimensions=s.embedding_dimensions,
+                config_version=s.embedding_config_version,
+            ),
+        )
+        eres_full = await emb_pipe_full.execute_claimed_job(ef_id, attempt_token=ef_tok)
+        assert eres_full.final_status == "completed" and eres_full.cache_hits == 0
+
+        with db.session_scope() as session:
+            inc_embs = list(
+                session.execute(
+                    select(IndexedFile.path, CodeChunk.chunk_index, ChunkEmbedding)
+                    .join(CodeChunk, ChunkEmbedding.chunk_id == CodeChunk.id)
+                    .join(IndexedFile, CodeChunk.file_id == IndexedFile.id)
+                    .where(
+                        ChunkEmbedding.snapshot_id == snap2_inc_id,
+                        ChunkEmbedding.config_version == settings.embedding_config_version,
+                    )
+                    .order_by(IndexedFile.path, CodeChunk.chunk_index)
+                ).all()
+            )
+            full_embs = list(
+                session.execute(
+                    select(IndexedFile.path, CodeChunk.chunk_index, ChunkEmbedding)
+                    .join(CodeChunk, ChunkEmbedding.chunk_id == CodeChunk.id)
+                    .join(IndexedFile, CodeChunk.file_id == IndexedFile.id)
+                    .where(
+                        ChunkEmbedding.snapshot_id == snap2_full_id,
+                        ChunkEmbedding.config_version == full_emb_settings.embedding_config_version,
+                    )
+                    .order_by(IndexedFile.path, CodeChunk.chunk_index)
+                ).all()
+            )
+            assert len(inc_embs) == len(full_embs) and len(inc_embs) > 0
+            for (p_i, idx_i, ce_i), (p_f, idx_f, ce_f) in zip(inc_embs, full_embs, strict=True):
+                assert (p_i, idx_i) == (p_f, idx_f)
+                assert ce_i.model_name == ce_f.model_name
+                assert ce_i.dimensions == ce_f.dimensions
+                assert ce_i.token_count == ce_f.token_count
+                v_i = parse_pgvector_literal(ce_i.embedding)
+                v_f = parse_pgvector_literal(ce_f.embedding)
+                assert len(v_i) == len(v_f) == settings.embedding_dimensions
+                assert max(abs(a - b) for a, b in zip(v_i, v_f, strict=True)) < 1e-5
+
         # Cache invalidation check: different dimension or config_version produces 0 cache hits
         with db.session_scope() as session:
             emb_state = get_snapshot_embedding_state(
@@ -684,5 +774,610 @@ async def test_webhooks_coalescing_out_of_order_and_snapshot_retention(tmp_path:
             assert cancelled.status == "cancelled"
             repo_after = get_repository(session, repo_id)
             assert repo_after is not None and repo_after.latest_snapshot_id == snap3_id
+    finally:
+        db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_worker_retry_supersession_manual_preservation_and_concurrent_races() -> None:
+    """Verify transactional retry/supersession/merge, manual full/historical preservation,
+    stale recovery without uq_indexing_jobs_queued_repo crashes, and concurrent DB safety."""
+    settings = Settings()
+    _alembic_upgrade_head(settings.sqlalchemy_database_url())
+    db = Database(
+        settings.sqlalchemy_database_url(),
+        connect_timeout_seconds=settings.db_connect_timeout_seconds,
+    )
+    try:
+        slug = f"p5-race-{uuid.uuid4().hex[:8]}"
+        with db.session_scope() as session:
+            repo = upsert_repository(
+                session,
+                canonical_url=f"https://github.com/repolens-it/{slug}",
+                owner="repolens-it",
+                name=slug,
+            )
+            repo.default_branch = "main"
+            repo_id = repo.id
+
+        # 1. Running auto job + queued webhook job: retryable failure supersedes cleanly (no 23505)
+        with db.session_scope() as session:
+            j1 = create_indexing_job(
+                session, repository_id=repo_id, requested_ref="main", max_attempts=3
+            )
+            c1 = claim_job(session, job_id=j1.id, worker_id="w-race-1")
+            assert c1 is not None and c1.attempt_token is not None
+            j1_id, j1_tok = j1.id, c1.attempt_token
+
+            wh1 = ingest_github_webhook_event(
+                session,
+                delivery_id=f"race-wh-1-{uuid.uuid4().hex}",
+                event_type="push",
+                raw_payload={
+                    "ref": "refs/heads/main",
+                    "before": "1" * 40,
+                    "after": "2" * 40,
+                    "repository": {"full_name": f"repolens-it/{slug}"},
+                },
+                max_attempts=3,
+                remote_head_sha="2" * 40,
+            )
+            assert wh1.status == "accepted" and wh1.indexing_job_id is not None
+            j2_id = wh1.indexing_job_id
+
+        outcome = await db.run_in_session(
+            lambda s: mark_job_failed_or_retry(
+                s,
+                job_id=j1_id,
+                attempt_token=j1_tok,
+                error_code="git_clone_timeout",
+                error_message="Transient clone timeout",
+                retryable=True,
+                backoff_base_seconds=1.0,
+            )
+        )
+        assert outcome == "failed"
+
+        with db.session_scope() as session:
+            j1_row = get_job(session, j1_id)
+            j2_row = get_job(session, j2_id)
+            assert j1_row is not None and j1_row.error_code == "superseded_by_queued_job"
+            assert j2_row is not None and j2_row.status == "queued" and j2_row.coalesced_count == 1
+            # Old attempt token remains fenced
+            with pytest.raises(StaleAttemptError):
+                mark_job_failed_or_retry(
+                    session,
+                    job_id=j1_id,
+                    attempt_token=j1_tok,
+                    error_code="late",
+                    error_message="late",
+                    retryable=False,
+                    backoff_base_seconds=1.0,
+                )
+
+        # 2. Running manual FULL job + queued webhook AUTO job: stale recovery upgrades J2 to FULL
+        with db.session_scope() as session:
+            request_job_cancellation(session, job_id=j2_id)
+            j_full = create_indexing_job(
+                session,
+                repository_id=repo_id,
+                requested_ref="main",
+                max_attempts=3,
+                indexing_mode="full",
+                trigger_source="manual",
+            )
+            c_full = claim_job(session, job_id=j_full.id, worker_id="w-full-stale")
+            assert c_full is not None
+            j_full_id = j_full.id
+            j_full.heartbeat_at = utcnow() - timedelta(minutes=10)
+
+            wh2 = ingest_github_webhook_event(
+                session,
+                delivery_id=f"race-wh-2-{uuid.uuid4().hex}",
+                event_type="push",
+                raw_payload={
+                    "ref": "refs/heads/main",
+                    "before": "2" * 40,
+                    "after": "3" * 40,
+                    "repository": {"full_name": f"repolens-it/{slug}"},
+                },
+                max_attempts=3,
+                remote_head_sha="3" * 40,
+            )
+            assert wh2.status == "accepted" and wh2.indexing_job_id is not None
+            j_wh2_id = wh2.indexing_job_id
+
+        recovered = await db.run_in_session(
+            lambda s: recover_stale_jobs(
+                s, stale_before=utcnow() - timedelta(seconds=30), backoff_base_seconds=1.0
+            )
+        )
+        assert any(jid == j_full_id and out == "failed" for jid, out in recovered)
+        with db.session_scope() as session:
+            j_full_after = get_job(session, j_full_id)
+            j_wh2_after = get_job(session, j_wh2_id)
+            assert (
+                j_full_after is not None and j_full_after.error_code == "superseded_by_queued_job"
+            )
+            assert j_wh2_after is not None
+            assert j_wh2_after.status == "queued"
+            assert j_wh2_after.indexing_mode == "full"  # Preserved!
+            assert j_wh2_after.coalesced_count == 1
+            request_job_cancellation(session, job_id=j_wh2_id)
+
+        # 3. Manual historical-ref job queued -> webhook for main does NOT overwrite requested_ref
+        with db.session_scope() as session:
+            j_hist = create_indexing_job(
+                session,
+                repository_id=repo_id,
+                requested_ref="v1.0.0",
+                max_attempts=3,
+                indexing_mode="full",
+                trigger_source="manual",
+            )
+            wh_hist = ingest_github_webhook_event(
+                session,
+                delivery_id=f"race-wh-hist-{uuid.uuid4().hex}",
+                event_type="push",
+                raw_payload={
+                    "ref": "refs/heads/main",
+                    "before": "3" * 40,
+                    "after": "4" * 40,
+                    "repository": {"full_name": f"repolens-it/{slug}"},
+                },
+                max_attempts=3,
+                remote_head_sha="4" * 40,
+            )
+            assert wh_hist.status == "ignored"
+            assert wh_hist.status_reason == "manual_ref_job_queued"
+            j_hist_check = get_job(session, j_hist.id)
+            assert j_hist_check is not None and j_hist_check.requested_ref == "v1.0.0"
+
+            # Claim historical job, queue main webhook, then fail historical job -> retry_blocked
+            c_hist = claim_job(session, job_id=j_hist.id, worker_id="w-hist")
+            assert c_hist is not None and c_hist.attempt_token is not None
+            wh_main = ingest_github_webhook_event(
+                session,
+                delivery_id=f"race-wh-main-{uuid.uuid4().hex}",
+                event_type="push",
+                raw_payload={
+                    "ref": "refs/heads/main",
+                    "before": "3" * 40,
+                    "after": "4" * 40,
+                    "repository": {"full_name": f"repolens-it/{slug}"},
+                },
+                max_attempts=3,
+                remote_head_sha="4" * 40,
+            )
+            assert wh_main.status == "accepted" and wh_main.indexing_job_id is not None
+            hist_out = mark_job_failed_or_retry(
+                session,
+                job_id=j_hist.id,
+                attempt_token=c_hist.attempt_token,
+                error_code="git_clone_timeout",
+                error_message="network reset",
+                retryable=True,
+                backoff_base_seconds=1.0,
+            )
+            assert hist_out == "failed"
+            j_hist_done = get_job(session, j_hist.id)
+            j_main_queued = get_job(session, wh_main.indexing_job_id)
+            assert j_hist_done is not None
+            assert j_hist_done.error_code == "retry_blocked_by_queued_job"
+            assert j_main_queued is not None and j_main_queued.requested_ref == "main"
+            request_job_cancellation(session, job_id=wh_main.indexing_job_id)
+
+        # 4. Concurrent threads: failure + webhook arrival + manual reindex while a job is running
+        with db.session_scope() as session:
+            j_conc = create_indexing_job(
+                session, repository_id=repo_id, requested_ref="main", max_attempts=3
+            )
+            c_conc = claim_job(session, job_id=j_conc.id, worker_id="w-conc")
+            assert c_conc is not None and c_conc.attempt_token is not None
+            conc_id, conc_tok = j_conc.id, c_conc.attempt_token
+
+        def _t_fail() -> str:
+            with db.session_scope() as session:
+                return mark_job_failed_or_retry(
+                    session,
+                    job_id=conc_id,
+                    attempt_token=conc_tok,
+                    error_code="git_clone_failed",
+                    error_message="transient",
+                    retryable=True,
+                    backoff_base_seconds=0.1,
+                )
+
+        def _t_webhook(idx: int) -> str:
+            with db.session_scope() as session:
+                res = ingest_github_webhook_event(
+                    session,
+                    delivery_id=f"conc-wh-{idx}-{uuid.uuid4().hex}",
+                    event_type="push",
+                    raw_payload={
+                        "ref": "refs/heads/main",
+                        "before": "4" * 40,
+                        "after": "5" * 40,
+                        "repository": {"full_name": f"repolens-it/{slug}"},
+                    },
+                    max_attempts=3,
+                    remote_head_sha="5" * 40,
+                )
+                return res.status
+
+        def _t_manual_reindex() -> str:
+            try:
+                with db.session_scope() as session:
+                    create_indexing_job(
+                        session,
+                        repository_id=repo_id,
+                        requested_ref="main",
+                        max_attempts=3,
+                        indexing_mode="auto",
+                        trigger_source="manual",
+                    )
+                return "created"
+            except ConflictError as exc:
+                return exc.code
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_fail = pool.submit(_t_fail)
+            f_wh1 = pool.submit(_t_webhook, 1)
+            f_wh2 = pool.submit(_t_webhook, 2)
+            f_man = pool.submit(_t_manual_reindex)
+            fail_res = f_fail.result()
+            wh1_res = f_wh1.result()
+            wh2_res = f_wh2.result()
+            man_res = f_man.result()
+
+        assert fail_res in {"queued", "failed"}
+        assert {wh1_res, wh2_res}.issubset({"accepted", "coalesced"})
+        assert man_res == "indexing_already_active"
+        with db.session_scope() as session:
+            queued_cnt = int(
+                session.scalar(
+                    select(func.count(IndexingJob.id)).where(
+                        IndexingJob.repository_id == repo_id,
+                        IndexingJob.status == "queued",
+                    )
+                )
+                or 0
+            )
+            assert queued_cnt == 1
+    finally:
+        db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_webhook_ordering_remote_head_duplicates_redis_reconcile_and_target_sha(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify non-timestamp push ordering, branch reset/force-push, remote head check,
+    concurrent duplicate deliveries, Redis failure reconciliation, and target_commit_sha."""
+    settings = Settings(
+        _env_file=None,
+        env="test",
+        github_webhook_secret=SecretStr("wh-int-secret"),
+        worker_reconcile_interval_seconds=1.1,
+    )
+    _alembic_upgrade_head(settings.sqlalchemy_database_url())
+    db = Database(
+        settings.sqlalchemy_database_url(),
+        connect_timeout_seconds=settings.db_connect_timeout_seconds,
+    )
+    queue = RedisJobQueue(settings.redis_url.get_secret_value())
+    try:
+        repo_dir = tmp_path / "target_sha_repo"
+        sha_c1 = _git_commit_files(
+            repo_dir, {"app.py": "def ver():\n    return 1\n"}, message="c1", init=True
+        )
+        sha_c2 = _git_commit_files(repo_dir, {"app.py": "def ver():\n    return 2\n"}, message="c2")
+        sha_c3 = _git_commit_files(repo_dir, {"app.py": "def ver():\n    return 3\n"}, message="c3")
+
+        slug = f"p5-ord-{uuid.uuid4().hex[:8]}"
+        with db.session_scope() as session:
+            repo = upsert_repository(
+                session,
+                canonical_url=f"https://github.com/repolens-it/{slug}",
+                owner="repolens-it",
+                name=slug,
+            )
+            repo.default_branch = "main"
+            repo_id = repo.id
+
+        # 1. Target commit pinning: remote main is at C3, job targets C2 -> publishes C2
+        with db.session_scope() as session:
+            job_c2 = create_indexing_job(
+                session,
+                repository_id=repo_id,
+                requested_ref="main",
+                target_commit_sha=sha_c2,
+                trigger_source="webhook",
+                max_attempts=2,
+            )
+            claimed_c2 = claim_job(session, job_id=job_c2.id, worker_id="w-sha")
+            assert claimed_c2 is not None and claimed_c2.attempt_token is not None
+            j_c2_id, j_c2_tok = claimed_c2.id, claimed_c2.attempt_token
+
+        cloner = GitCloner()
+        pipe = IndexingPipeline(
+            settings=settings,
+            db=db,
+            clone_strategy=lambda _r, ws, ref, cc: cloner.clone_local_fixture(
+                repo_dir, ws, branch_or_ref=ref, cancel_check=cc
+            ),
+        )
+        res_c2 = await pipe.execute_claimed_job(j_c2_id, attempt_token=j_c2_tok)
+        assert res_c2.final_status == "completed" and res_c2.snapshot_id is not None
+        with db.session_scope() as session:
+            snap_c2 = session.get(Snapshot, res_c2.snapshot_id)
+            job_c2_row = get_job(session, j_c2_id)
+            assert snap_c2 is not None and snap_c2.commit_sha == sha_c2
+            assert snap_c2.branch_or_ref == "main"
+            assert job_c2_row is not None and job_c2_row.resolved_commit_sha == sha_c2
+            assert job_c2_row.target_commit_sha == sha_c2
+
+        # 2. Older commit timestamp (rebase/clock skew) is NOT rejected as out_of_order
+        old_ts = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+        with db.session_scope() as session:
+            rebased_res = ingest_github_webhook_event(
+                session,
+                delivery_id=f"ts-old-{uuid.uuid4().hex}",
+                event_type="push",
+                raw_payload={
+                    "ref": "refs/heads/main",
+                    "before": sha_c2,
+                    "after": sha_c3,
+                    "head_commit": {"id": sha_c3, "timestamp": old_ts},
+                    "repository": {"full_name": f"repolens-it/{slug}"},
+                },
+                max_attempts=2,
+                remote_head_sha=sha_c3,
+            )
+            assert rebased_res.status == "accepted" and rebased_res.indexing_job_id is not None
+            request_job_cancellation(session, job_id=rebased_res.indexing_job_id)
+
+        # 3. Remote head check marks delayed delivery stale, while force-push reset to C1 succeeds
+        with db.session_scope() as session:
+            delayed_res = ingest_github_webhook_event(
+                session,
+                delivery_id=f"delayed-{uuid.uuid4().hex}",
+                event_type="push",
+                raw_payload={
+                    "ref": "refs/heads/main",
+                    "before": "0" * 40,
+                    "after": sha_c1,
+                    "repository": {"full_name": f"repolens-it/{slug}"},
+                },
+                max_attempts=2,
+                remote_head_sha=sha_c3,
+            )
+            assert delayed_res.status == "out_of_order"
+            assert delayed_res.status_reason == "superseded_by_remote_head"
+
+            reset_res = ingest_github_webhook_event(
+                session,
+                delivery_id=f"reset-{uuid.uuid4().hex}",
+                event_type="push",
+                raw_payload={
+                    "ref": "refs/heads/main",
+                    "before": sha_c3,
+                    "after": sha_c1,
+                    "repository": {"full_name": f"repolens-it/{slug}"},
+                },
+                max_attempts=2,
+                remote_head_sha=sha_c1,
+            )
+            assert reset_res.status == "accepted" and reset_res.indexing_job_id is not None
+            request_job_cancellation(session, job_id=reset_res.indexing_job_id)
+
+        # 4. Concurrent duplicate delivery_id handling returns clean duplicate without 500
+        dup_push_id = f"conc-dup-push-{uuid.uuid4().hex}"
+
+        def _send_dup_push() -> str:
+            with db.session_scope() as session:
+                res = ingest_github_webhook_event(
+                    session,
+                    delivery_id=dup_push_id,
+                    event_type="push",
+                    raw_payload={
+                        "ref": "refs/heads/main",
+                        "before": sha_c2,
+                        "after": sha_c3,
+                        "repository": {"full_name": f"repolens-it/{slug}"},
+                    },
+                    max_attempts=2,
+                    remote_head_sha=sha_c3,
+                )
+                return res.status
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            dup_statuses = list(pool.map(lambda _i: _send_dup_push(), range(4)))
+        assert dup_statuses.count("accepted") == 1
+        assert dup_statuses.count("duplicate") == 3
+        with db.session_scope() as session:
+            deliv_row = session.scalar(
+                select(WebhookDelivery).where(WebhookDelivery.delivery_id == dup_push_id)
+            )
+            assert deliv_row is not None and deliv_row.indexing_job_id is not None
+            request_job_cancellation(session, job_id=deliv_row.indexing_job_id)
+
+        # 5. Redis failure after PostgreSQL commit + eventual maintenance reconciliation
+        app = create_app(settings)
+        failing_queue = MagicMock()
+        failing_queue.ensure_consumer_group = AsyncMock(
+            side_effect=RedisConnectionError("redis down")
+        )
+        failing_queue.enqueue_job = AsyncMock()
+        app.dependency_overrides[get_database] = lambda: db
+        app.dependency_overrides[get_job_queue] = lambda: failing_queue
+        monkeypatch.setattr(
+            "repolens_api.api.routes.webhooks.resolve_remote_branch_head_for_webhook",
+            lambda _r, _b: sha_c3,
+        )
+        payload_bytes = json.dumps(
+            {
+                "ref": "refs/heads/main",
+                "before": sha_c2,
+                "after": sha_c3,
+                "repository": {"full_name": f"repolens-it/{slug}"},
+            }
+        ).encode("utf-8")
+        sig = "sha256=" + hmac.new(b"wh-int-secret", payload_bytes, hashlib.sha256).hexdigest()
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:
+            wh_http = await c.post(
+                "/api/v1/webhooks/github",
+                content=payload_bytes,
+                headers={
+                    "X-GitHub-Event": "push",
+                    "X-GitHub-Delivery": f"redis-fail-{uuid.uuid4().hex}",
+                    "X-Hub-Signature-256": sig,
+                },
+            )
+            assert wh_http.status_code == 202
+            wh_body = wh_http.json()
+            assert wh_body["queue_dispatched"] is False
+            reconcile_job_id = uuid.UUID(wh_body["indexing_job_id"])
+
+        with db.session_scope() as session:
+            session.execute(
+                text("UPDATE indexing_jobs SET updated_at = :ts WHERE id = :jid"),
+                {"ts": utcnow() - timedelta(seconds=10), "jid": reconcile_job_id},
+            )
+
+        await queue.ensure_consumer_group()
+        runner = IndexingWorkerRunner(settings=settings, db=db, queue=queue)
+        await runner.run_once_maintenance()
+        claimed_rec = await db.run_in_session(
+            lambda s: claim_job(s, job_id=reconcile_job_id, worker_id="w-reconcile")
+        )
+        assert claimed_rec is not None and claimed_rec.attempt_token is not None
+        res_c3 = await pipe.execute_claimed_job(
+            reconcile_job_id, attempt_token=claimed_rec.attempt_token
+        )
+        assert res_c3.final_status == "completed" and res_c3.snapshot_id is not None
+    finally:
+        await queue.aclose()
+        db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_incremental_compatibility_invalidation_and_concurrent_retention_pinning(
+    tmp_path: Path,
+) -> None:
+    """Verify same-commit no-change invalidation on config changes and concurrent retention
+    cleanup + snapshot pinning + indexing/embedding safety."""
+    base_settings = Settings(
+        embedding_provider="deterministic_test",
+        snapshot_retention_count=5,
+        snapshot_retention_max_age_days=0,
+    )
+    _alembic_upgrade_head(base_settings.sqlalchemy_database_url())
+    db = Database(
+        base_settings.sqlalchemy_database_url(),
+        connect_timeout_seconds=base_settings.db_connect_timeout_seconds,
+    )
+    try:
+        repo_dir = tmp_path / "compat_repo"
+        _git_commit_files(
+            repo_dir,
+            {"app.py": "def stable():\n    return 1\n"},
+            message="v1",
+            init=True,
+        )
+        slug = f"p5-compat-{uuid.uuid4().hex[:8]}"
+        with db.session_scope() as session:
+            repo = upsert_repository(
+                session,
+                canonical_url=f"https://github.com/repolens-it/{slug}",
+                owner="repolens-it",
+                name=slug,
+            )
+            repo_id = repo.id
+
+        # 1. Baseline index, then same-commit with changed eligibility setting -> full rebuild
+        _, snap1_id, s1 = await _run_job(db, base_settings, repo_dir, repo_id=repo_id, mode="auto")
+        assert s1 == "completed" and snap1_id is not None
+
+        changed_settings = Settings(
+            embedding_provider="deterministic_test",
+            max_file_size_bytes=256 * 1024,
+            snapshot_retention_count=5,
+            snapshot_retention_max_age_days=0,
+        )
+        j_compat, snap2_id, s2 = await _run_job(
+            db, changed_settings, repo_dir, repo_id=repo_id, mode="auto"
+        )
+        assert s2 == "completed" and snap2_id is not None and snap2_id != snap1_id
+        with db.session_scope() as session:
+            j_compat_row = get_job(session, j_compat)
+            assert j_compat_row is not None
+            assert j_compat_row.indexing_mode == "full"
+            assert j_compat_row.fallback_reason == "incompatible_indexing_config"
+
+        # 2. Add v2 commit and test concurrent retention cleanup, pinning, and embedding job
+        _git_commit_files(
+            repo_dir,
+            {"app.py": "def stable():\n    return 2\n"},
+            message="v2",
+        )
+        _, snap3_id, s3 = await _run_job(
+            db, changed_settings, repo_dir, repo_id=repo_id, mode="auto"
+        )
+        assert s3 == "completed" and snap3_id is not None
+
+        # Pin snap1_id and hold an active embedding job on snap2_id while concurrent cleanup runs
+        with db.session_scope() as session:
+            set_snapshot_retention_protection(
+                session, repository_id=repo_id, snapshot_id=snap1_id, protected=True
+            )
+            ejob = create_embedding_job(
+                session,
+                repository_id=repo_id,
+                snapshot_id=snap2_id,
+                model_name=changed_settings.embedding_model,
+                dimensions=changed_settings.embedding_dimensions,
+                config_version=changed_settings.embedding_config_version,
+                max_attempts=2,
+            )
+            ejob_id = ejob.id
+
+        def _cleanup_worker() -> list[uuid.UUID]:
+            with db.session_scope() as session:
+                res = cleanup_repository_snapshots(
+                    session, repository_id=repo_id, retention_count=1, max_age_days=0
+                )
+                return res.preserved_snapshot_ids
+
+        def _pin_toggle_worker() -> None:
+            with db.session_scope() as session:
+                set_snapshot_retention_protection(
+                    session, repository_id=repo_id, snapshot_id=snap1_id, protected=True
+                )
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_c1 = pool.submit(_cleanup_worker)
+            f_c2 = pool.submit(_cleanup_worker)
+            f_pin = pool.submit(_pin_toggle_worker)
+            p1 = f_c1.result()
+            p2 = f_c2.result()
+            f_pin.result()
+
+        for preserved in (p1, p2):
+            assert snap1_id in preserved
+            assert snap2_id in preserved
+            assert snap3_id in preserved
+
+        # Finish embedding job on snap2_id; subsequent cleanup prunes unpinned snap2_id cleanly
+        with db.session_scope() as session:
+            request_embedding_job_cancellation(session, job_id=ejob_id)
+            cleanup_after = cleanup_repository_snapshots(
+                session, repository_id=repo_id, retention_count=1, max_age_days=0
+            )
+            assert snap2_id in cleanup_after.deleted_snapshot_ids
+            assert snap1_id in cleanup_after.preserved_snapshot_ids
+            assert snap3_id in cleanup_after.preserved_snapshot_ids
     finally:
         db.dispose()
