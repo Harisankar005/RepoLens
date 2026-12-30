@@ -29,7 +29,7 @@ from repolens_api.db.repository_store import get_repository
 from repolens_api.db.session import Database
 from repolens_api.graph.analysis import (
     analyze_impact,
-    detect_cycles,
+    detect_cycles_bounded,
     explore_neighborhood,
     find_shortest_dependency_path,
     get_graph_summary,
@@ -138,6 +138,9 @@ async def get_repository_graph_summary(
         resolution_counts=summary.resolution_counts,
         cycle_count=summary.cycle_count,
         cyclic_node_count=summary.cyclic_node_count,
+        file_cycle_count=summary.file_cycle_count,
+        symbol_cycle_count=summary.symbol_cycle_count,
+        cycle_summary_precomputed=summary.cycle_summary_precomputed,
         top_depended_files=[
             GraphNodeItem.from_view(n, owner=repo.owner, name=repo.name, commit_sha=snap.commit_sha)
             for n in summary.top_depended_files
@@ -275,6 +278,7 @@ async def get_repository_graph_neighborhood(
         direction=res.direction,
         truncated=res.truncated,
         truncation_reason=res.truncation_reason,
+        cycle_analysis_scope=res.cycle_analysis_scope,
     )
 
 
@@ -331,6 +335,7 @@ async def get_repository_node_dependencies(
             limit=limit,
             offset=offset,
             max_nodes=settings.graph_max_nodes,
+            max_edges=settings.graph_max_edges,
             timeout_ms=settings.graph_query_timeout_ms,
         )
         return repo, snap, res
@@ -349,6 +354,7 @@ async def get_repository_node_dependencies(
         limit=limit,
         offset=offset,
         truncated=res.truncated,
+        truncation_reason=res.truncation_reason,
         items=[
             GraphNodeItem.from_view(n, owner=repo.owner, name=repo.name, commit_sha=snap.commit_sha)
             for n in res.items
@@ -399,6 +405,7 @@ async def get_repository_node_dependents(
             limit=limit,
             offset=offset,
             max_nodes=settings.graph_max_nodes,
+            max_edges=settings.graph_max_edges,
             timeout_ms=settings.graph_query_timeout_ms,
         )
         return repo, snap, res
@@ -417,6 +424,7 @@ async def get_repository_node_dependents(
         limit=limit,
         offset=offset,
         truncated=res.truncated,
+        truncation_reason=res.truncation_reason,
         items=[
             GraphNodeItem.from_view(n, owner=repo.owner, name=repo.name, commit_sha=snap.commit_sha)
             for n in res.items
@@ -456,6 +464,8 @@ async def get_repository_dependency_path(
             target_node_id=target_node_id,
             max_depth=bounded_depth,
             edge_types=edge_types,
+            max_nodes=settings.graph_path_max_nodes,
+            max_edges=settings.graph_path_max_edges,
             timeout_ms=settings.graph_query_timeout_ms,
         )
         return repo, snap, res
@@ -472,6 +482,11 @@ async def get_repository_dependency_path(
             res.target_node, owner=repo.owner, name=repo.name, commit_sha=snap.commit_sha
         ),
         found=res.found,
+        status=res.status,
+        truncated=res.truncated,
+        termination_reason=res.termination_reason,
+        nodes_visited=res.nodes_visited,
+        edges_scanned=res.edges_scanned,
         distance=res.distance,
         nodes=[
             GraphNodeItem.from_view(n, owner=repo.owner, name=repo.name, commit_sha=snap.commit_sha)
@@ -516,6 +531,7 @@ async def get_repository_change_impact(
             max_depth=bounded_depth,
             edge_types=edge_types,
             max_nodes=settings.graph_max_nodes,
+            max_edges=settings.graph_max_edges,
             timeout_ms=settings.graph_query_timeout_ms,
         )
         return repo, snap, res
@@ -535,6 +551,7 @@ async def get_repository_change_impact(
         total_internal_files=res.total_internal_files,
         blast_radius_ratio=res.blast_radius_ratio,
         truncated=res.truncated,
+        truncation_reason=res.truncation_reason,
         direct_dependents=[
             GraphNodeItem.from_view(n, owner=repo.owner, name=repo.name, commit_sha=snap.commit_sha)
             for n in res.direct_dependents
@@ -571,30 +588,38 @@ async def get_repository_dependency_cycles(
 
     def _run(session: Session):  # type: ignore[no-untyped-def]
         repo, snap = _resolve_completed_snapshot(session, repo_id=repo_id, snapshot_id=snapshot_id)
-        comps, total, _cyclic_ids = detect_cycles(
+        res = detect_cycles_bounded(
             session,
             snapshot_id=snap.id,
             node_type=node_type,
             edge_types=edge_types,
             limit=limit,
             offset=offset,
+            max_scan_edges=settings.graph_cycle_max_scan_edges,
+            max_nodes_per_component=settings.graph_cycle_max_nodes_per_component,
+            max_edges_per_component=settings.graph_cycle_max_edges_per_component,
             timeout_ms=settings.graph_query_timeout_ms,
         )
-        return repo, snap, comps, total
+        return repo, snap, res
 
-    repo, snap, comps, total = await db.run_in_session(_run)
+    repo, snap, res = await db.run_in_session(_run)
     return GraphCyclesResponse(
         repository_id=repo.id,
         snapshot_id=snap.id,
         commit_sha=snap.commit_sha,
-        total=total,
+        total=res.total,
         limit=limit,
         offset=offset,
+        cycle_analysis_scope=res.cycle_analysis_scope,
+        truncated=res.truncated,
+        truncation_reason=res.truncation_reason,
         items=[
             GraphCycleComponentItem(
                 cycle_id=c.cycle_id,
                 node_count=c.node_count,
                 edge_count=c.edge_count,
+                nodes_truncated=c.nodes_truncated,
+                edges_truncated=c.edges_truncated,
                 nodes=[
                     GraphNodeItem.from_view(
                         n, owner=repo.owner, name=repo.name, commit_sha=snap.commit_sha
@@ -608,6 +633,6 @@ async def get_repository_dependency_cycles(
                     for e in c.edges
                 ],
             )
-            for c in comps
+            for c in res.components
         ],
     )

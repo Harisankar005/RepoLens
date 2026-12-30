@@ -109,6 +109,11 @@ class Settings(BaseSettings):
     graph_max_depth: int = Field(default=4, ge=1, le=8)
     graph_max_nodes: int = Field(default=250, ge=10, le=1000)
     graph_max_edges: int = Field(default=600, ge=10, le=3000)
+    graph_path_max_nodes: int = Field(default=500, ge=10, le=5000)
+    graph_path_max_edges: int = Field(default=1500, ge=10, le=10000)
+    graph_cycle_max_scan_edges: int = Field(default=50000, ge=100, le=500000)
+    graph_cycle_max_nodes_per_component: int = Field(default=50, ge=5, le=500)
+    graph_cycle_max_edges_per_component: int = Field(default=120, ge=5, le=1000)
     graph_query_timeout_ms: int = Field(default=3000, ge=100, le=30000)
     graph_rag_max_edges: int = Field(default=12, ge=0, le=50)
 

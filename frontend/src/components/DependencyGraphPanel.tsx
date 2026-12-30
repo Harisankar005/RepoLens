@@ -143,6 +143,9 @@ export function DependencyGraphPanel({
   const [impactData, setImpactData] = useState<GraphImpactResponse | null>(null);
   const [cyclesData, setCyclesData] = useState<GraphCycleComponentItem[]>([]);
   const [cyclesTotal, setCyclesTotal] = useState<number>(0);
+  const [cycleScope, setCycleScope] = useState<"local_subgraph" | "full_snapshot">(
+    "local_subgraph",
+  );
 
   const [graphLoading, setGraphLoading] = useState<boolean>(false);
   const [graphError, setGraphError] = useState<string | null>(null);
@@ -211,6 +214,7 @@ export function DependencyGraphPanel({
           );
           setCyclesData(cyc.items);
           setCyclesTotal(cyc.total);
+          setCycleScope("full_snapshot");
           if (cyc.items.length > 0) {
             const first = cyc.items[0];
             setRootNode(first.nodes[0] ?? null);
@@ -222,11 +226,12 @@ export function DependencyGraphPanel({
             setGraphNodes([]);
             setGraphEdges([]);
           }
-          setTruncated(cyc.total > cyc.items.length);
+          setTruncated(Boolean(cyc.truncated) || cyc.total > cyc.items.length);
           setTruncationReason(
-            cyc.total > cyc.items.length
-              ? `Showing first ${cyc.items.length} of ${cyc.total} strongly connected cycles.`
-              : null,
+            cyc.truncation_reason ??
+              (cyc.total > cyc.items.length
+                ? `Showing first ${cyc.items.length} of ${cyc.total} strongly connected cycles.`
+                : null),
           );
           setImpactData(null);
           return;
@@ -292,6 +297,7 @@ export function DependencyGraphPanel({
           signal,
         );
         setImpactData(null);
+        setCycleScope(nb.cycle_analysis_scope ?? "local_subgraph");
         setRootNode(nb.root_node);
         setGraphNodes(nb.nodes);
         setGraphEdges(nb.edges);
@@ -455,7 +461,9 @@ export function DependencyGraphPanel({
               <span>{summary.cycle_count}</span>
             </p>
             <p className="text-secondary text-[11px]">
-              {summary.cyclic_node_count} cyclic nodes (SCC)
+              {summary.cyclic_node_count} cyclic nodes (
+              {summary.file_cycle_count ?? summary.cycle_count} file ·{" "}
+              {summary.symbol_cycle_count ?? 0} symbol)
             </p>
           </div>
           <div className="surface-muted rounded-lg p-3">
@@ -976,7 +984,9 @@ export function DependencyGraphPanel({
               </span>
               <span className="inline-flex items-center gap-1">
                 <RefreshCw className="h-3 w-3 text-rose-600 dark:text-rose-400" aria-hidden="true" />
-                Cycle (SCC)
+                {cycleScope === "full_snapshot"
+                  ? "Cycle (Snapshot SCC)"
+                  : "Cycle (Local Subgraph SCC)"}
               </span>
             </div>
           </div>
@@ -1001,7 +1011,13 @@ export function DependencyGraphPanel({
                     {selectedNode.in_cycle && (
                       <span className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
                         <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
-                        In Cycle
+                        {cycleScope === "full_snapshot" ? "In Snapshot Cycle" : "In Local Cycle"}
+                      </span>
+                    )}
+                    {!selectedNode.in_cycle && selectedNode.snapshot_in_cycle && (
+                      <span className="inline-flex items-center gap-1 rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                        <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+                        Snapshot Cycle Member ({selectedNode.scc_id ?? "SCC"})
                       </span>
                     )}
                     {selectedNode.is_external && (
@@ -1173,6 +1189,7 @@ export function DependencyGraphPanel({
                         className="surface-card w-full rounded px-2 py-1 text-left font-mono text-[11px] hover:border-rose-500"
                       >
                         {cyc.cycle_id}: {cyc.node_count} nodes · {cyc.edge_count} edges
+                        {(cyc.nodes_truncated || cyc.edges_truncated) && " (capped)"}
                       </button>
                     </li>
                   ))}

@@ -22,6 +22,8 @@ export interface GraphNodeItem {
   in_degree: number;
   out_degree: number;
   in_cycle: boolean;
+  snapshot_in_cycle?: boolean;
+  scc_id?: string | null;
   depth: number;
   github_url: string | null;
   metadata_json: Record<string, unknown>;
@@ -63,6 +65,9 @@ export interface GraphSummaryResponse {
   resolution_counts: Record<string, number>;
   cycle_count: number;
   cyclic_node_count: number;
+  file_cycle_count?: number;
+  symbol_cycle_count?: number;
+  cycle_summary_precomputed?: boolean;
   top_depended_files: GraphNodeItem[];
   top_depended_symbols: GraphNodeItem[];
   languages: Record<string, number>;
@@ -89,6 +94,7 @@ export interface GraphNeighborhoodResponse {
   direction: GraphDirection;
   truncated: boolean;
   truncation_reason: string | null;
+  cycle_analysis_scope?: "local_subgraph" | "full_snapshot";
 }
 
 export interface GraphDependenciesResponse {
@@ -128,6 +134,8 @@ export interface GraphCycleComponentItem {
   cycle_id: string;
   node_count: number;
   edge_count: number;
+  nodes_truncated?: boolean;
+  edges_truncated?: boolean;
   nodes: GraphNodeItem[];
   edges: GraphEdgeItem[];
 }
@@ -139,6 +147,9 @@ export interface GraphCyclesResponse {
   total: number;
   limit: number;
   offset: number;
+  cycle_analysis_scope?: "full_snapshot";
+  truncated?: boolean;
+  truncation_reason?: string | null;
   items: GraphCycleComponentItem[];
 }
 

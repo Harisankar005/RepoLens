@@ -36,6 +36,12 @@ class GraphRagContext:
     prompt_block: str | None
 
 
+def _sanitize_graph_text(value: str, max_len: int = 240) -> str:
+    """Strip newlines and control chars so graph metadata cannot forge prompt sections."""
+    cleaned = " ".join(value.replace("\r", " ").replace("\n", " ").split())
+    return cleaned[:max_len]
+
+
 def fetch_bounded_graph_context(
     session: Session,
     *,
@@ -110,10 +116,10 @@ def fetch_bounded_graph_context(
     for edge in edges:
         src = hydrated_nodes.get(edge.source_node_id)
         tgt = hydrated_nodes.get(edge.target_node_id)
-        src_label = src.label if src else str(edge.source_node_id)
-        tgt_label = tgt.label if tgt else edge.target_identifier
-        src_file = src.file_path if src else None
-        tgt_file = tgt.file_path if tgt else None
+        src_label = _sanitize_graph_text(src.label if src else str(edge.source_node_id))
+        tgt_label = _sanitize_graph_text(tgt.label if tgt else edge.target_identifier)
+        src_file = _sanitize_graph_text(src.file_path, 512) if src and src.file_path else None
+        tgt_file = _sanitize_graph_text(tgt.file_path, 512) if tgt and tgt.file_path else None
         summaries.append(
             GraphRagEdgeSummary(
                 source_label=src_label,

@@ -669,6 +669,8 @@ class GraphNodeItem(BaseModel):
     in_degree: int
     out_degree: int
     in_cycle: bool = False
+    snapshot_in_cycle: bool = False
+    scc_id: str | None = None
     depth: int = 0
     github_url: str | None = None
     metadata_json: dict[str, Any] = Field(default_factory=dict)
@@ -711,6 +713,8 @@ class GraphNodeItem(BaseModel):
             in_degree=node.in_degree,
             out_degree=node.out_degree,
             in_cycle=node.in_cycle,
+            snapshot_in_cycle=node.snapshot_in_cycle,
+            scc_id=node.scc_id,
             depth=node.depth,
             github_url=github_url,
             metadata_json=dict(node.metadata_json),
@@ -800,6 +804,9 @@ class GraphSummaryResponse(BaseModel):
     resolution_counts: dict[str, int]
     cycle_count: int
     cyclic_node_count: int
+    file_cycle_count: int = 0
+    symbol_cycle_count: int = 0
+    cycle_summary_precomputed: bool = False
     top_depended_files: list[GraphNodeItem]
     top_depended_symbols: list[GraphNodeItem]
     languages: dict[str, int]
@@ -830,6 +837,7 @@ class GraphNeighborhoodResponse(BaseModel):
     direction: Literal["both", "outgoing", "incoming"]
     truncated: bool
     truncation_reason: str | None = None
+    cycle_analysis_scope: Literal["local_subgraph", "full_snapshot"] = "local_subgraph"
 
 
 class GraphDependenciesResponse(BaseModel):
@@ -845,6 +853,7 @@ class GraphDependenciesResponse(BaseModel):
     limit: int
     offset: int
     truncated: bool
+    truncation_reason: str | None = None
     items: list[GraphNodeItem]
     edges: list[GraphEdgeItem]
 
@@ -858,6 +867,11 @@ class GraphPathResponse(BaseModel):
     source_node: GraphNodeItem
     target_node: GraphNodeItem
     found: bool
+    status: Literal["found", "not_found", "limit_reached"] = "not_found"
+    truncated: bool = False
+    termination_reason: str | None = None
+    nodes_visited: int = 0
+    edges_scanned: int = 0
     distance: int | None
     nodes: list[GraphNodeItem]
     edges: list[GraphEdgeItem]
@@ -877,6 +891,7 @@ class GraphImpactResponse(BaseModel):
     total_internal_files: int
     blast_radius_ratio: float
     truncated: bool
+    truncation_reason: str | None = None
     direct_dependents: list[GraphNodeItem]
     transitive_dependents: list[GraphNodeItem]
     edges: list[GraphEdgeItem]
@@ -889,6 +904,8 @@ class GraphCycleComponentItem(BaseModel):
     cycle_id: str
     node_count: int
     edge_count: int
+    nodes_truncated: bool = False
+    edges_truncated: bool = False
     nodes: list[GraphNodeItem]
     edges: list[GraphEdgeItem]
 
@@ -902,4 +919,7 @@ class GraphCyclesResponse(BaseModel):
     total: int
     limit: int
     offset: int
+    cycle_analysis_scope: Literal["full_snapshot"] = "full_snapshot"
+    truncated: bool = False
+    truncation_reason: str | None = None
     items: list[GraphCycleComponentItem]

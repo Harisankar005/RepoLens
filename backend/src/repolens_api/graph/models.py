@@ -114,6 +114,7 @@ class GraphNodeView:
     in_degree: int
     out_degree: int
     in_cycle: bool = False
+    snapshot_in_cycle: bool = False
     scc_id: str | None = None
     depth: int = 0
     metadata_json: dict[str, Any] = field(default_factory=dict)
