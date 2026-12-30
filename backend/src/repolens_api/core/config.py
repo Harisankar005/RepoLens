@@ -22,14 +22,14 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "RepoLens"
-    version: str = "0.4.0"
-    phase: str = "phase-4-dependency-graph"
+    version: str = "1.0.0"
+    phase: str = "phase-5-incremental-indexing"
     env: Literal["development", "staging", "production", "test"] = "development"
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_format: Literal["json", "text"] = "json"
 
-    api_host: str = "0.0.0.0"
+    api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     cors_origins: list[str] = Field(
         default_factory=lambda: [
@@ -42,14 +42,14 @@ class Settings(BaseSettings):
 
     database_url: SecretStr = Field(
         default=SecretStr(
-            "postgresql://repolens:repolens_dev_password_change_me@localhost:5432/repolens"
+            "postgresql://repolens:repolens_dev_password_change_me@127.0.0.1:5432/repolens"
         ),
         validation_alias=AliasChoices("REPOLENS_DATABASE_URL", "DATABASE_URL"),
     )
     db_connect_timeout_seconds: float = Field(default=2.0, gt=0.1, le=30.0)
 
     redis_url: SecretStr = Field(
-        default=SecretStr("redis://localhost:6379/0"),
+        default=SecretStr("redis://127.0.0.1:6379/0"),
         validation_alias=AliasChoices("REPOLENS_REDIS_URL", "REDIS_URL"),
     )
     redis_connect_timeout_seconds: float = Field(default=2.0, gt=0.1, le=30.0)
@@ -117,6 +117,14 @@ class Settings(BaseSettings):
     graph_query_timeout_ms: int = Field(default=3000, ge=100, le=30000)
     graph_rag_max_edges: int = Field(default=12, ge=0, le=50)
 
+    # --- Phase 5: Incremental Indexing, Webhooks, Retention & Hardening ---
+    incremental_git_fetch_depth: int = Field(default=50, ge=2, le=500)
+    auto_embed_on_incremental: bool = True
+    snapshot_retention_count: int = Field(default=5, ge=1, le=100)
+    snapshot_retention_max_age_days: int = Field(default=30, ge=0, le=3650)
+    webhook_max_payload_bytes: int = Field(default=1_048_576, ge=1024, le=10_485_760)
+    api_max_request_bytes: int = Field(default=2 * 1024 * 1024, ge=4096, le=20 * 1024 * 1024)
+
     gemini_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("REPOLENS_GEMINI_API_KEY", "GEMINI_API_KEY"),
@@ -125,8 +133,12 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("REPOLENS_GITHUB_TOKEN", "GITHUB_TOKEN"),
     )
+    github_webhook_secret: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("REPOLENS_GITHUB_WEBHOOK_SECRET", "GITHUB_WEBHOOK_SECRET"),
+    )
 
-    @field_validator("gemini_api_key", "github_token", mode="before")
+    @field_validator("gemini_api_key", "github_token", "github_webhook_secret", mode="before")
     @classmethod
     def _empty_string_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
@@ -167,6 +179,12 @@ class Settings(BaseSettings):
     def has_github_token(self) -> bool:
         """Return whether a non-empty GitHub token is configured."""
         return bool(self.github_token and self.github_token.get_secret_value().strip())
+
+    def has_github_webhook_secret(self) -> bool:
+        """Return whether a non-empty GitHub webhook secret is configured."""
+        return bool(
+            self.github_webhook_secret and self.github_webhook_secret.get_secret_value().strip()
+        )
 
 
 @lru_cache(maxsize=1)

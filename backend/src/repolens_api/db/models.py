@@ -83,6 +83,10 @@ class Snapshot(Base):
             "status IN ('indexing', 'completed', 'failed', 'cancelled')",
             name="ck_snapshots_status",
         ),
+        CheckConstraint(
+            "indexing_mode IN ('full', 'incremental', 'no_change')",
+            name="ck_snapshots_indexing_mode",
+        ),
         Index("ix_snapshots_repo_created", "repository_id", "created_at"),
         Index("ix_snapshots_repo_commit", "repository_id", "commit_sha"),
         Index("ix_snapshots_status", "status"),
@@ -92,9 +96,13 @@ class Snapshot(Base):
     repository_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
     )
+    parent_snapshot_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     commit_sha: Mapped[str] = mapped_column(String(64), nullable=False)
     branch_or_ref: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="indexing")
+    indexing_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="full")
+    fallback_reason: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    diff_summary_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     parser_config_version: Mapped[str] = mapped_column(String(64), nullable=False)
     chunk_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -112,6 +120,7 @@ class Snapshot(Base):
     total_source_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     clone_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     parse_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    graph_recompute_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     persist_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
@@ -158,6 +167,7 @@ class IndexedFile(Base):
     line_count: Mapped[int] = mapped_column(Integer, nullable=False)
     parse_status: Mapped[str] = mapped_column(String(32), nullable=False)
     parse_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dependency_hints_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )
@@ -304,11 +314,25 @@ class IndexingJob(Base):
             "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
             name="ck_indexing_jobs_status",
         ),
+        CheckConstraint(
+            "indexing_mode IN ('auto', 'full', 'incremental', 'no_change')",
+            name="ck_indexing_jobs_indexing_mode",
+        ),
+        CheckConstraint(
+            "trigger_source IN ('manual', 'webhook', 'scheduled')",
+            name="ck_indexing_jobs_trigger_source",
+        ),
         Index(
-            "uq_indexing_jobs_active_repo",
+            "uq_indexing_jobs_running_repo",
             "repository_id",
             unique=True,
-            postgresql_where=text("status IN ('queued', 'running')"),
+            postgresql_where=text("status = 'running'"),
+        ),
+        Index(
+            "uq_indexing_jobs_queued_repo",
+            "repository_id",
+            unique=True,
+            postgresql_where=text("status = 'queued'"),
         ),
         Index("ix_indexing_jobs_status_retry", "status", "next_retry_at"),
         Index("ix_indexing_jobs_status_heartbeat", "status", "heartbeat_at"),
@@ -322,8 +346,25 @@ class IndexingJob(Base):
     snapshot_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="SET NULL"), nullable=True
     )
+    base_snapshot_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="SET NULL"), nullable=True
+    )
     requested_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
     resolved_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    base_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    target_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    indexing_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")
+    trigger_source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
+    webhook_delivery_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "webhook_deliveries.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_indexing_jobs_webhook_delivery",
+        ),
+        nullable=True,
+    )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     current_stage: Mapped[str] = mapped_column(String(64), nullable=False, default="queued")
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -333,6 +374,13 @@ class IndexingJob(Base):
     processed_files: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     produced_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     extracted_symbols: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reused_files: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reparsed_files: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reused_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    recomputed_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reused_embeddings: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    fallback_reason: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    coalesced_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     retryable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -350,7 +398,61 @@ class IndexingJob(Base):
     )
 
     repository: Mapped[Repository] = relationship(back_populates="jobs")
-    snapshot: Mapped[Snapshot | None] = relationship()
+    snapshot: Mapped[Snapshot | None] = relationship(foreign_keys=[snapshot_id])
+
+
+class WebhookDelivery(Base):
+    """Durable record of signature-verified GitHub webhook deliveries and deduplication."""
+
+    __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('accepted', 'ignored', 'coalesced', 'out_of_order', "
+            "'duplicate', 'rejected')",
+            name="ck_webhook_deliveries_status",
+        ),
+        Index("ix_webhook_deliveries_repo_received", "repository_id", "received_at"),
+        Index("ix_webhook_deliveries_event_status", "event_type", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    delivery_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    repository_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=True
+    )
+    repository_full_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    branch_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    before_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    after_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    commit_timestamp: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    signature_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    status_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    indexing_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("indexing_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SnapshotRetentionPin(Base):
+    """Mutable retention pin metadata stored separately from immutable snapshots."""
+
+    __tablename__ = "snapshot_retention_pins"
+
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    pinned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class ChunkEmbedding(Base):

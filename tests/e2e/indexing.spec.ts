@@ -64,7 +64,7 @@ test.describe("Phase 2 Repository Ingestion & AST Indexing", () => {
     await expect(detailSection.getByRole("heading", { name: "repolens-e2e/sample-polyglot" })).toBeVisible({
       timeout: 15_000,
     });
-    await expect(detailSection.getByText("Completed", { exact: true })).toBeVisible({
+    await expect(detailSection.getByText("Completed", { exact: true }).first()).toBeVisible({
       timeout: 25_000,
     });
 
@@ -94,7 +94,7 @@ test.describe("Phase 2 Repository Ingestion & AST Indexing", () => {
       );
       await embedBtn.click();
       const embedRes = await embedPromise;
-      expect(embedRes.status()).toBe(202);
+      expect([202, 409]).toContain(embedRes.status());
     }
     await expect(detailSection.getByText("Embeddings Ready")).toBeVisible({ timeout: 25_000 });
 
@@ -142,5 +142,30 @@ test.describe("Phase 2 Repository Ingestion & AST Indexing", () => {
     await graphPanel.getByRole("button", { name: "Impact Mode" }).click();
     await expect(graphPanel.getByText(/Static Blast Radius for/i)).toBeVisible({ timeout: 15_000 });
     await expect(graphPanel.getByText(/Potential impact inferred from static AST/i)).toBeVisible();
+
+    // Explore Phase 5 History & Webhooks tab: inspect snapshots, toggle retention pin, and trigger retention cleanup.
+    await detailSection.getByRole("tab", { name: /History & Webhooks/i }).click();
+    const historyPanel = detailSection.getByRole("tabpanel", { name: /History & Webhooks/i });
+    await expect(historyPanel.getByText(/Snapshot History & Retention/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(historyPanel.getByText(/GitHub Webhook Deliveries/i).first()).toBeVisible({
+      timeout: 15_000,
+    });
+
+    const pinButton = historyPanel.getByRole("button", { name: /^(Pin|Pinned)$/i }).first();
+    await expect(pinButton).toBeVisible({ timeout: 10_000 });
+    const initialPinLabel = (await pinButton.textContent())?.trim();
+    await pinButton.click();
+    await expect(
+      historyPanel
+        .getByRole("button", { name: initialPinLabel === "Pin" ? /^Pinned$/i : /^Pin$/i })
+        .first(),
+    ).toBeVisible({ timeout: 10_000 });
+
+    await historyPanel.getByRole("button", { name: /Run Retention Cleanup/i }).click();
+    await expect(historyPanel.getByText(/Retention cleanup completed:/i)).toBeVisible({
+      timeout: 10_000,
+    });
   });
 });

@@ -28,6 +28,7 @@ import { StatusBadge } from "./StatusBadge";
 
 interface AskCodebasePanelProps {
   repoId: string;
+  snapshotId?: string | null;
   repoOwner: string;
   repoName: string;
   languages: LanguageStat[];
@@ -70,6 +71,7 @@ const INLINE_EID_REGEX = /(\[E\d+(?:\s*,\s*E\d+)*\])/g;
 
 export function AskCodebasePanel({
   repoId,
+  snapshotId,
   repoOwner,
   repoName,
   languages,
@@ -129,7 +131,7 @@ export function AskCodebasePanel({
     try {
       await streamAskRepository(
         repoId,
-        { question: trimmed, mode, top_k: 8 },
+        { question: trimmed, mode, top_k: 8, snapshot_id: snapshotId ?? undefined },
         {
           onRetrieval: (payload) => setRetrievalInfo(payload),
           onDelta: (delta) => setAnswerText((prev) => prev + delta),

@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import logging
-import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from uuid import uuid4
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from repolens_api.api.routes.graph import router as graph_router
@@ -17,9 +15,11 @@ from repolens_api.api.routes.jobs import router as jobs_router
 from repolens_api.api.routes.repositories import router as repositories_router
 from repolens_api.api.routes.retrieval import router as retrieval_router
 from repolens_api.api.routes.system import router as system_router
+from repolens_api.api.routes.webhooks import router as webhooks_router
 from repolens_api.core.config import Settings, get_settings
 from repolens_api.core.exceptions import register_exception_handlers
-from repolens_api.core.logging import configure_logging, request_id_ctx
+from repolens_api.core.logging import configure_logging
+from repolens_api.core.middleware import RequestHardeningMiddleware
 from repolens_api.db.session import Database
 from repolens_api.worker.queue import RedisJobQueue
 
@@ -59,7 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=resolved_settings.version,
         description=(
             "RepoLens open-source AI codebase intelligence engine "
-            "(Phase 4 Dependency Graph & Code Intelligence)."
+            "(Phase 5 Incremental Indexing, Webhooks & Production Hardening)."
         ),
         lifespan=lifespan,
     )
@@ -71,34 +71,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
-
-    @app.middleware("http")
-    async def request_context_middleware(
-        request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
-        request_id = request.headers.get("X-Request-ID") or uuid4().hex
-        token = request_id_ctx.set(request_id)
-        started = time.perf_counter()
-        try:
-            response = await call_next(request)
-            duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
-            response.headers["X-Request-ID"] = request_id
-            logger.info(
-                "HTTP request completed",
-                extra={
-                    "method": request.method,
-                    "path": request.url.path,
-                    "status_code": response.status_code,
-                    "duration_ms": duration_ms,
-                },
-            )
-            return response
-        finally:
-            request_id_ctx.reset(token)
+    app.add_middleware(RequestHardeningMiddleware, settings=resolved_settings)
 
     register_exception_handlers(app)
     app.include_router(health_router)
@@ -107,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(graph_router)
     app.include_router(jobs_router)
     app.include_router(retrieval_router)
+    app.include_router(webhooks_router)
 
     return app
 

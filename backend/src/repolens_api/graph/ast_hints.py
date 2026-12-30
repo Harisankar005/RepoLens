@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import builtins
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any, cast
 
 import tree_sitter as ts
 
-from repolens_api.graph.models import RawDependencyHint
+from repolens_api.graph.models import EdgeType, RawDependencyHint
 from repolens_api.indexing.parser import ExtractedSymbol, ParsedAstResult, compute_line_span
+
+DEPENDENCY_EXTRACTOR_VERSION = "graph-hints-v2"
 
 _PY_BUILTINS: frozenset[str] = frozenset(dir(builtins)) | {
     "self",
@@ -96,6 +100,107 @@ class FileDependencyHints:
     bindings: dict[str, ImportBinding] = field(default_factory=dict)
     hints: list[RawDependencyHint] = field(default_factory=list)
     go_receivers: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize per-file AST hints to JSON-safe dictionary for incremental reuse."""
+        return {
+            "file_path": self.file_path,
+            "language": self.language,
+            "bindings": {
+                k: {
+                    "local_name": b.local_name,
+                    "module_specifier": b.module_specifier,
+                    "imported_symbol": b.imported_symbol,
+                    "is_namespace": b.is_namespace,
+                    "is_relative": b.is_relative,
+                    "relative_level": b.relative_level,
+                }
+                for k, b in self.bindings.items()
+            },
+            "hints": [
+                {
+                    "edge_type": h.edge_type,
+                    "source_file_path": h.source_file_path,
+                    "source_language": h.source_language,
+                    "source_symbol_qname": h.source_symbol_qname,
+                    "target_identifier": h.target_identifier,
+                    "module_specifier": h.module_specifier,
+                    "member_name": h.member_name,
+                    "source_start_line": h.source_start_line,
+                    "source_end_line": h.source_end_line,
+                    "evidence_excerpt": h.evidence_excerpt,
+                    "metadata": dict(h.metadata),
+                }
+                for h in self.hints
+            ],
+            "go_receivers": dict(self.go_receivers),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> FileDependencyHints:
+        """Deserialize persisted per-file AST dependency hints."""
+        raw_bindings = data.get("bindings") or {}
+        bindings: dict[str, ImportBinding] = {}
+        if isinstance(raw_bindings, Mapping):
+            for k, b in raw_bindings.items():
+                if not isinstance(b, Mapping):
+                    continue
+                bindings[str(k)] = ImportBinding(
+                    local_name=str(b["local_name"]),
+                    module_specifier=str(b["module_specifier"]),
+                    imported_symbol=(
+                        str(b["imported_symbol"]) if b.get("imported_symbol") is not None else None
+                    ),
+                    is_namespace=bool(b.get("is_namespace", False)),
+                    is_relative=bool(b.get("is_relative", False)),
+                    relative_level=int(b.get("relative_level", 0)),
+                )
+        raw_hints = data.get("hints") or []
+        hints: list[RawDependencyHint] = []
+        if isinstance(raw_hints, list):
+            for h in raw_hints:
+                if not isinstance(h, Mapping):
+                    continue
+                hints.append(
+                    RawDependencyHint(
+                        edge_type=cast(EdgeType, str(h["edge_type"])),
+                        source_file_path=str(h["source_file_path"]),
+                        source_language=str(h["source_language"]),
+                        source_symbol_qname=(
+                            str(h["source_symbol_qname"])
+                            if h.get("source_symbol_qname") is not None
+                            else None
+                        ),
+                        target_identifier=str(h["target_identifier"]),
+                        module_specifier=(
+                            str(h["module_specifier"])
+                            if h.get("module_specifier") is not None
+                            else None
+                        ),
+                        member_name=(
+                            str(h["member_name"]) if h.get("member_name") is not None else None
+                        ),
+                        source_start_line=int(h.get("source_start_line", 1)),
+                        source_end_line=int(h.get("source_end_line", 1)),
+                        evidence_excerpt=(
+                            str(h["evidence_excerpt"])
+                            if h.get("evidence_excerpt") is not None
+                            else None
+                        ),
+                        metadata=dict(h.get("metadata") or {}),
+                    )
+                )
+        raw_recvs = data.get("go_receivers") or {}
+        go_receivers = (
+            {str(k): str(v) for k, v in raw_recvs.items()} if isinstance(raw_recvs, Mapping) else {}
+        )
+        return cls(
+            file_path=str(data.get("file_path", "")),
+            language=str(data.get("language", "")),
+            bindings=bindings,
+            hints=hints,
+            go_receivers=go_receivers,
+        )
 
 
 def _node_text(source_bytes: bytes, node: ts.Node) -> str:

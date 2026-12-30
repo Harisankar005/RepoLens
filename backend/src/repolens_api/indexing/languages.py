@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import PurePosixPath
 
 AST_SUPPORTED_LANGUAGES = frozenset({"python", "javascript", "typescript", "tsx", "go"})
@@ -89,3 +91,16 @@ def detect_language(relative_path: str) -> str:
 def is_ast_supported(language: str) -> bool:
     """Return True when a dedicated Tree-sitter AST adapter exists for the language."""
     return language in AST_SUPPORTED_LANGUAGES
+
+
+def get_language_rules_fingerprint() -> str:
+    """Return a deterministic SHA-256 fingerprint of language support and extension mappings."""
+    payload = json.dumps(
+        {
+            "ast_supported": sorted(AST_SUPPORTED_LANGUAGES),
+            "extensions": sorted(_EXTENSION_MAP.items()),
+            "filenames": sorted(_FILENAME_MAP.items()),
+        },
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]

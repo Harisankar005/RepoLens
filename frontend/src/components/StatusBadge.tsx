@@ -95,6 +95,51 @@ const STATUS_CONFIG: Record<
     toneClass: "text-amber-700 dark:text-amber-400 border-amber-500/40 bg-amber-500/10",
     icon: "warn",
   },
+  incremental: {
+    label: "Incremental",
+    toneClass: "text-sky-700 dark:text-sky-400 border-sky-500/40 bg-sky-500/10",
+    icon: "check",
+  },
+  full: {
+    label: "Full Rebuild",
+    toneClass: "text-indigo-700 dark:text-indigo-400 border-indigo-500/40 bg-indigo-500/10",
+    icon: "check",
+  },
+  no_change: {
+    label: "No Changes",
+    toneClass: "text-emerald-700 dark:text-emerald-400 border-emerald-500/40 bg-emerald-500/10",
+    icon: "check",
+  },
+  completed_no_change: {
+    label: "Up to Date",
+    toneClass: "text-emerald-700 dark:text-emerald-400 border-emerald-500/40 bg-emerald-500/10",
+    icon: "check",
+  },
+  accepted: {
+    label: "Accepted",
+    toneClass: "text-emerald-700 dark:text-emerald-400 border-emerald-500/40 bg-emerald-500/10",
+    icon: "check",
+  },
+  coalesced: {
+    label: "Coalesced",
+    toneClass: "text-sky-700 dark:text-sky-400 border-sky-500/40 bg-sky-500/10",
+    icon: "check",
+  },
+  out_of_order: {
+    label: "Out of Order",
+    toneClass: "text-amber-700 dark:text-amber-400 border-amber-500/40 bg-amber-500/10",
+    icon: "warn",
+  },
+  duplicate: {
+    label: "Duplicate",
+    toneClass: "text-slate-700 dark:text-slate-300 border-slate-500/40 bg-slate-500/10",
+    icon: "ban",
+  },
+  ignored: {
+    label: "Ignored",
+    toneClass: "text-slate-700 dark:text-slate-300 border-slate-500/40 bg-slate-500/10",
+    icon: "ban",
+  },
 };
 
 export function StatusBadge({ status }: StatusBadgeProps) {

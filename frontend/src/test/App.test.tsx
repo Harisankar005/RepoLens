@@ -1106,4 +1106,394 @@ describe("RepoLens App", () => {
     });
     expect(screen.getByText(/Legacy scan truncated/i)).toBeInTheDocument();
   });
+
+  it("renders Phase 5 incremental diff summary, snapshot history, and webhook deliveries", async () => {
+    const repoId = "77777777-7777-7777-7777-777777777777";
+    const snap1Id = "88888888-8888-8888-8888-888888888881";
+    const snap2Id = "88888888-8888-8888-8888-888888888882";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(
+            JSON.stringify({
+              status: "ok",
+              service: "RepoLens",
+              version: "1.0.0",
+              phase: "phase-5-incremental-indexing",
+              timestamp: new Date().toISOString(),
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/ready")) {
+          return new Response(
+            JSON.stringify({
+              status: "ready",
+              service: "RepoLens",
+              version: "1.0.0",
+              timestamp: new Date().toISOString(),
+              checks: {},
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/api/v1/system/info")) {
+          return new Response(
+            JSON.stringify({
+              service: "RepoLens",
+              version: "1.0.0",
+              phase: "phase-5-incremental-indexing",
+              environment: "test",
+              targets: { postgres: "localhost:5432/repolens", redis: "localhost:6379/0" },
+              integrations: {
+                gemini_api_key_configured: false,
+                github_token_configured: false,
+                github_webhook_secret_configured: true,
+              },
+              capabilities: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/api/v1/repositories?")) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: repoId,
+                  canonical_url: "https://github.com/octo/inc-demo",
+                  owner: "octo",
+                  name: "inc-demo",
+                  default_branch: "main",
+                  latest_snapshot_id: snap2Id,
+                  latest_snapshot: {
+                    id: snap2Id,
+                    repository_id: repoId,
+                    parent_snapshot_id: snap1Id,
+                    commit_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    branch_or_ref: "main",
+                    status: "completed",
+                    indexing_mode: "incremental",
+                    diff_summary_json: {
+                      added_files: 1,
+                      modified_files: 1,
+                      deleted_files: 0,
+                      renamed_files: 0,
+                      unchanged_files: 4,
+                      reused_files: 4,
+                      reparsed_files: 2,
+                      reused_chunks: 10,
+                      recomputed_chunks: 3,
+                      added_paths: ["src/new_mod.py"],
+                      modified_paths: ["src/app.py"],
+                    },
+                    parser_config_version: "ts-0.24-v1",
+                    chunk_config: {},
+                    file_count: 6,
+                    skipped_file_count: 0,
+                    failed_file_count: 0,
+                    chunk_count: 13,
+                    symbol_count: 9,
+                    graph_node_count: 12,
+                    graph_edge_count: 15,
+                    total_source_bytes: 2048,
+                    clone_duration_ms: 120,
+                    parse_duration_ms: 45,
+                    graph_recompute_duration_ms: 12.5,
+                    persist_duration_ms: 30,
+                    retention_protected: false,
+                    started_at: new Date().toISOString(),
+                    completed_at: new Date().toISOString(),
+                    created_at: new Date().toISOString(),
+                  },
+                  latest_job: {
+                    id: "99999999-9999-9999-9999-999999999999",
+                    repository_id: repoId,
+                    snapshot_id: snap2Id,
+                    requested_ref: "main",
+                    resolved_commit_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    indexing_mode: "incremental",
+                    trigger_source: "webhook",
+                    coalesced_count: 1,
+                    status: "completed",
+                    current_stage: "completed",
+                    attempt_count: 1,
+                    max_attempts: 3,
+                    cancel_requested: false,
+                    discovered_files: 6,
+                    processed_files: 6,
+                    produced_chunks: 13,
+                    extracted_symbols: 9,
+                    reused_files: 4,
+                    reparsed_files: 2,
+                    reused_chunks: 10,
+                    recomputed_chunks: 3,
+                    reused_embeddings: 10,
+                    elapsed_seconds: 0.4,
+                    error_code: null,
+                    error_message: null,
+                    retryable: false,
+                    worker_id: null,
+                    heartbeat_at: null,
+                    next_retry_at: null,
+                    started_at: new Date().toISOString(),
+                    completed_at: new Date().toISOString(),
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                  },
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                },
+              ],
+              total: 1,
+              limit: 50,
+              offset: 0,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith(`/api/v1/repositories/${repoId}`)) {
+          return new Response(
+            JSON.stringify({
+              repository: {
+                id: repoId,
+                canonical_url: "https://github.com/octo/inc-demo",
+                owner: "octo",
+                name: "inc-demo",
+                default_branch: "main",
+                latest_snapshot_id: snap2Id,
+                latest_snapshot: {
+                  id: snap2Id,
+                  repository_id: repoId,
+                  parent_snapshot_id: snap1Id,
+                  commit_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  branch_or_ref: "main",
+                  status: "completed",
+                  indexing_mode: "incremental",
+                  diff_summary_json: {
+                    added_files: 1,
+                    modified_files: 1,
+                    deleted_files: 0,
+                    renamed_files: 0,
+                    unchanged_files: 4,
+                    reused_files: 4,
+                    reparsed_files: 2,
+                    reused_chunks: 10,
+                    recomputed_chunks: 3,
+                    added_paths: ["src/new_mod.py"],
+                    modified_paths: ["src/app.py"],
+                  },
+                  parser_config_version: "ts-0.24-v1",
+                  chunk_config: {},
+                  file_count: 6,
+                  skipped_file_count: 0,
+                  failed_file_count: 0,
+                  chunk_count: 13,
+                  symbol_count: 9,
+                  graph_node_count: 12,
+                  graph_edge_count: 15,
+                  total_source_bytes: 2048,
+                  clone_duration_ms: 120,
+                  parse_duration_ms: 45,
+                  graph_recompute_duration_ms: 12.5,
+                  persist_duration_ms: 30,
+                  retention_protected: false,
+                  started_at: new Date().toISOString(),
+                  completed_at: new Date().toISOString(),
+                  created_at: new Date().toISOString(),
+                },
+                latest_job: {
+                  id: "99999999-9999-9999-9999-999999999999",
+                  repository_id: repoId,
+                  snapshot_id: snap2Id,
+                  requested_ref: "main",
+                  resolved_commit_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  indexing_mode: "incremental",
+                  trigger_source: "webhook",
+                  coalesced_count: 1,
+                  status: "completed",
+                  current_stage: "completed",
+                  attempt_count: 1,
+                  max_attempts: 3,
+                  cancel_requested: false,
+                  discovered_files: 6,
+                  processed_files: 6,
+                  produced_chunks: 13,
+                  extracted_symbols: 9,
+                  reused_files: 4,
+                  reparsed_files: 2,
+                  reused_chunks: 10,
+                  recomputed_chunks: 3,
+                  reused_embeddings: 10,
+                  elapsed_seconds: 0.4,
+                  error_code: null,
+                  error_message: null,
+                  retryable: false,
+                  worker_id: null,
+                  heartbeat_at: null,
+                  next_retry_at: null,
+                  started_at: new Date().toISOString(),
+                  completed_at: new Date().toISOString(),
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                },
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+              },
+              language_distribution: [
+                { language: "python", file_count: 6, line_count: 100, total_bytes: 2048 },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes(`/api/v1/repositories/${repoId}/snapshots`)) {
+          return new Response(
+            JSON.stringify({
+              repository_id: repoId,
+              latest_snapshot_id: snap2Id,
+              items: [
+                {
+                  id: snap2Id,
+                  repository_id: repoId,
+                  commit_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  branch_or_ref: "main",
+                  status: "completed",
+                  indexing_mode: "incremental",
+                  diff_summary_json: {},
+                  parser_config_version: "ts-0.24-v1",
+                  chunk_config: {},
+                  file_count: 6,
+                  skipped_file_count: 0,
+                  failed_file_count: 0,
+                  chunk_count: 13,
+                  symbol_count: 9,
+                  graph_node_count: 12,
+                  graph_edge_count: 15,
+                  total_source_bytes: 2048,
+                  clone_duration_ms: 120,
+                  parse_duration_ms: 45,
+                  persist_duration_ms: 30,
+                  retention_protected: false,
+                  started_at: new Date().toISOString(),
+                  completed_at: new Date().toISOString(),
+                  created_at: new Date().toISOString(),
+                },
+                {
+                  id: snap1Id,
+                  repository_id: repoId,
+                  commit_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  branch_or_ref: "main",
+                  status: "completed",
+                  indexing_mode: "full",
+                  diff_summary_json: {},
+                  parser_config_version: "ts-0.24-v1",
+                  chunk_config: {},
+                  file_count: 5,
+                  skipped_file_count: 0,
+                  failed_file_count: 0,
+                  chunk_count: 10,
+                  symbol_count: 7,
+                  graph_node_count: 10,
+                  graph_edge_count: 11,
+                  total_source_bytes: 1600,
+                  clone_duration_ms: 200,
+                  parse_duration_ms: 90,
+                  persist_duration_ms: 40,
+                  retention_protected: true,
+                  started_at: new Date().toISOString(),
+                  completed_at: new Date().toISOString(),
+                  created_at: new Date().toISOString(),
+                },
+              ],
+              total: 2,
+              limit: 30,
+              offset: 0,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes(`/api/v1/repositories/${repoId}/webhooks`)) {
+          return new Response(
+            JSON.stringify({
+              repository_id: repoId,
+              items: [
+                {
+                  id: "w1",
+                  delivery_id: "deliv-12345678",
+                  event_type: "push",
+                  repository_id: repoId,
+                  repository_full_name: "octo/inc-demo",
+                  branch_ref: "main",
+                  before_sha: "a".repeat(40),
+                  after_sha: "b".repeat(40),
+                  commit_timestamp: null,
+                  signature_verified: true,
+                  status: "coalesced",
+                  status_reason: "coalesced_into_queued_job",
+                  indexing_job_id: "99999999-9999-9999-9999-999999999999",
+                  payload_json: {},
+                  received_at: new Date().toISOString(),
+                  processed_at: new Date().toISOString(),
+                },
+              ],
+              total: 1,
+              limit: 20,
+              offset: 0,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/embedding-status")) {
+          return new Response(
+            JSON.stringify({
+              repository_id: repoId,
+              indexing_ready: true,
+              latest_snapshot_id: snap2Id,
+              snapshot_id: snap2Id,
+              commit_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              embedding_ready: true,
+              embedding_status: "ready",
+              provider_name: "deterministic_test",
+              model_name: "gemini-embedding-001",
+              dimensions: 1536,
+              config_version: "emb-v1",
+              total_chunks: 13,
+              embedded_chunks: 13,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/files")) {
+          return new Response(
+            JSON.stringify({ snapshot_id: snap2Id, items: [], total: 0, limit: 25, offset: 0 }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/symbols")) {
+          return new Response(
+            JSON.stringify({ snapshot_id: snap2Id, items: [], total: 0, limit: 25, offset: 0 }),
+            { status: 200 },
+          );
+        }
+        return new Response("{}", { status: 404 });
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Incremental Diff & Reuse Summary/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Files reused: 4/i)).toBeInTheDocument();
+    expect(screen.getByText(/Embeddings cached: 10/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /History & Webhooks \(2\)/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/deliv-12345678/i)).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /Run Retention Cleanup/i })).toBeInTheDocument();
+  });
 });

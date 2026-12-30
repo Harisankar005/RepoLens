@@ -13,12 +13,14 @@ import { CitationSourceViewer } from "./CitationSourceViewer";
 
 interface CodeSearchPanelProps {
   repoId: string;
+  snapshotId?: string | null;
   languages: LanguageStat[];
   embeddingStatus: EmbeddingStatusResponse | null;
 }
 
 export function CodeSearchPanel({
   repoId,
+  snapshotId,
   languages,
   embeddingStatus,
 }: CodeSearchPanelProps) {
@@ -53,6 +55,7 @@ export function CodeSearchPanel({
         top_k: 10,
         language: language || undefined,
         path_prefix: pathPrefix || undefined,
+        snapshot_id: snapshotId ?? undefined,
       });
       setResponse(res);
       setInspectedChunk(null);

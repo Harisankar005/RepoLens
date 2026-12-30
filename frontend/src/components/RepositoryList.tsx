@@ -10,7 +10,7 @@ interface RepositoryListProps {
   loading: boolean;
   actionPendingId: string | null;
   onSelect: (repoId: string) => void;
-  onReindex: (repoId: string) => Promise<void>;
+  onReindex: (repoId: string, mode?: "auto" | "full") => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
   onRefresh: () => void;
 }
@@ -88,6 +88,19 @@ export function RepositoryList({
                         {repo.owner}/{repo.name}
                       </button>
                       {job && <StatusBadge status={job.status} />}
+                      {job?.current_stage === "completed_no_change" && (
+                        <StatusBadge status="completed_no_change" />
+                      )}
+                      {job?.indexing_mode &&
+                        job.indexing_mode !== "auto" &&
+                        job.current_stage !== "completed_no_change" && (
+                          <StatusBadge status={job.indexing_mode} />
+                        )}
+                      {job?.trigger_source === "webhook" && (
+                        <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                          webhook{job.coalesced_count ? ` (+${job.coalesced_count})` : ""}
+                        </span>
+                      )}
                       {isActive && job && (
                         <span className="text-secondary font-mono text-xs">
                           stage: {job.current_stage}
@@ -119,6 +132,12 @@ export function RepositoryList({
                         <span>No completed snapshot yet</span>
                       )}
                       {job && <span>Elapsed: {job.elapsed_seconds.toFixed(1)}s</span>}
+                      {job?.status === "completed" &&
+                        (job.reused_files || job.reparsed_files) ? (
+                          <span className="font-mono">
+                            Reused: {job.reused_files ?? 0} · Reparsed: {job.reparsed_files ?? 0}
+                          </span>
+                        ) : null}
                     </div>
 
                     {job?.status === "failed" && job.error_message && (
@@ -148,15 +167,26 @@ export function RepositoryList({
                         <span>{job.cancel_requested ? "Cancelling…" : "Cancel"}</span>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void onReindex(repo.id)}
-                        className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60"
-                      >
-                        <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                        <span>Reindex</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void onReindex(repo.id, "auto")}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60"
+                        >
+                          <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                          <span>Reindex</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void onReindex(repo.id, "full")}
+                          className="surface-card min-h-9 rounded-md px-2.5 py-1.5 text-xs font-semibold hover:opacity-90 disabled:opacity-60"
+                          title="Force a full rebuild without reusing prior snapshot files"
+                        >
+                          Full Rebuild
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

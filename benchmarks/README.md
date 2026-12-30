@@ -200,3 +200,49 @@ Measured on Windows 11 (`Python 3.12.7`, `16` CPUs, peak process RSS `479.72 MiB
 ## Phase 2 Ingestion & Chunking Baseline (`benchmarks/run_phase2_benchmark.py`)
 
 Run `python benchmarks/run_phase2_benchmark.py` for AST throughput and line-based vs Tree-sitter structural chunking comparison from Phase 2 (`v0.2.0`).
+
+---
+
+## Measured Phase 5 Incremental Indexing, Webhook & Equivalence Results (`2026-12-30`, Release-Gate Verified)
+
+Reproducible via:
+
+```bash
+cd backend && .venv/Scripts/alembic upgrade head && cd ..
+backend/.venv/Scripts/python.exe benchmarks/run_phase5_benchmark.py \
+  --runs 5 \
+  --output-json benchmarks/results/phase5_incremental_benchmark.json \
+  --output-csv benchmarks/results/phase5_incremental_benchmark.csv
+```
+
+> [!IMPORTANT]
+> **Strict Separation of Test Doubles vs. Live Gemini AI, Cache State, and Equivalence Scopes:**
+> All multi-run scenario benchmarks below use the offline `deterministic_test` provider (`0` paid API charges). Full rebuild baselines represent `cold_cache` runs (unseeded embedding cache), whereas incremental runs represent `warm_cache` syncs reusing prior snapshot chunks and embeddings. Source/index equivalence (`files`, `code_chunks`, `symbols`, `graph_nodes`, `graph_edges`) is reported separately from deterministic embedding vector equivalence (`max_vector_delta = 0.0`). An earlier `v0.5.0` `--live-gemini` bounded regression check (`gemini-3.5-flash-lite`, `lexical_rag_only`, `1,087` tokens total on a 1-file fixture) is preserved for historical reference and was not re-run during release-gate remediation to avoid paid API spend (`live_gemini_regression_check: null` in the current artifact).
+
+### 1. Logical Equivalence Verification (`all_passed = true`, `9 / 9` Source/Index Checks + `6 / 6` Embedding Checks Passed, `0` Failures)
+
+Every incremental or fallback run at target commit $T$ was canonicalized across sorted `files`, `code_chunks`, `symbols`, `graph_nodes`, and `graph_edges` (excluding per-snapshot UUIDs/timestamps) and asserted identical to a cold `full` rebuild at $T$:
+
+- **Synthetic Scenarios (`62`-file polyglot corpus)**: `one_file_modification`, `multi_file_modification`, `added_and_deleted_files`, `file_renames`, `dependency_and_module_config_change`, `no_change_update` (all **6 / 6** passing both `source_index_equivalence_passed` and `embedding_equivalence_passed` with `max_vector_delta = 0.0`), plus `non_ancestor_commit_fallback` (`fallback_reason = "non_ancestor_commit"`) and `unavailable_shallow_history_fallback` (`fallback_reason = "history_unavailable"`) — **8 / 8 canonically equivalent**.
+- **Pinned Real-Repository Commit Pair (`pallets/itsdangerous`, `73ad98e8629e67a85bf47a525aa7e5c8489e447c` -> `672971d66a2ef9f85151e53283113f33d642dabd`)**: **`42` reused / `7` reparsed files** (`49` total files, `197` chunks, `169` symbols, `289` graph nodes, `463` graph edges) — **canonically equivalent (`source_index_equivalence_passed = true`, `equivalent = true`)**.
+
+### 2. Full vs. Incremental Indexing Scenarios (`deterministic_test`, `5` Runs/Scenario on `62`-File Corpus)
+
+| Scenario | Full Med (ms) (`cold_cache`) | Full p95 (ms) | Inc Med (ms) (`warm_cache`) | Inc p95 (ms) | Files Reused / Reparsed | Chunks Reused / Recomputed | Emb Req (`Full -> Inc`) | Emb Cache Hit Rate | Source / Emb Eq |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `one_file_modification` | `1,879.70` | `1,918.10` | `2,589.19` | `2,678.45` | `61 / 1` | `120 / 2` | `4 -> 1` (`-75%`) | `0.9918` (`121` hits) | `True` / `True` |
+| `multi_file_modification` | `1,839.30` | `1,871.17` | `2,593.27` | `2,753.86` | `58 / 4` | `114 / 8` | `4 -> 1` (`-75%`) | `0.9672` (`118` hits) | `True` / `True` |
+| `added_and_deleted_files` | `1,886.95` | `1,932.46` | `2,592.43` | `2,697.51` | `61 / 2` (`63` total) | `120 / 4` | `4 -> 1` (`-75%`) | `0.9677` (`120` hits) | `True` / `True` |
+| `file_renames` | `1,842.25` | `1,989.56` | `2,555.55` | `2,680.53` | `61 / 1` | `120 / 2` | `4 -> 1` (`-75%`) | `0.9836` (`120` hits) | `True` / `True` |
+| `dependency_and_module_config_change` | `1,828.46` | `1,888.19` | `2,538.37` | `2,655.23` | `60 / 2` | `119 / 3` | `4 -> 1` (`-75%`) | `0.9836` (`120` hits) | `True` / `True` |
+| `no_change_update` | `1,195.57` | `1,234.96` | **`520.27`** (`2.30x`) | `533.94` | **`62 / 0`** | **`122 / 0`** | **`4 -> 0`** (`-100%`) | **`1.0000`** (`122` hits) | `True` / `True` |
+| `non_ancestor_commit_fallback` | `1,831.72` | `1,874.45` | `2,925.07` | `2,983.78` | Fallback (`non_ancestor_commit`, effective `full`) | — | — | — | `True` / `N/A` |
+| `unavailable_shallow_history_fallback` | `1,243.23` | `1,850.73` | `2,683.52` | `3,040.12` | Fallback (`history_unavailable`, effective `full`) | — | — | — | `True` / `N/A` |
+| `cancellation_and_interrupted_update` | — | — | `15.46` (`1` run) | `15.46` | Cancelled cleanly | — | — | — | `N/A` |
+
+- **Cancellation Integrity**: `prior_snapshot_preserved = true`, `final_status = "cancelled"`.
+- **Signed Webhook-to-Ready Latency (`5` runs)**: Median **`2,571.20 ms`**, p95 **`2,641.31 ms`**.
+- **PostgreSQL Storage Footprint**: `1,981,489,152` bytes (`1,889.70 MiB`) cumulative across all 8 tables (`snapshots`, `files`, `code_chunks`, `symbols`, `chunk_embeddings`, `graph_nodes`, `graph_edges`, `webhook_deliveries`) in the benchmark dev database.
+- **Honest Speedup & Embedding-Reduction Qualification**: On this small 62-file corpus, `no_change_update` achieved a **`2.30x`** wall-clock speedup (`1,195.57 ms` -> `520.27 ms`) and all modified scenarios reduced embedding batch requests by **`75%` (`4 -> 1`)** with **`96.7%–99.2%`** embedding cache hits and **`93.5%–98.4%`** file reuse. Separately from embedding savings, incremental **wall-clock performance was slower (`0.71x–0.73x`, `2,538.37–2,593.27 ms` vs. `1,828.46–1,886.95 ms`)** on modified 62-file commits because immutable snapshot persistence still copies snapshot rows, checks Git diff ancestry, hydrates base snapshot records, and recomputes the complete dependency resolver + Tarjan SCC graph.
+
+Full raw machine-readable output: [phase5_incremental_benchmark.json](results/phase5_incremental_benchmark.json) and [phase5_incremental_benchmark.csv](results/phase5_incremental_benchmark.csv).

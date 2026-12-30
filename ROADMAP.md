@@ -43,8 +43,11 @@ Each phase is built strictly incrementally and verified against real running ser
 - [x] Bounded, snapshot-isolated graph context integration in RAG Q&A preserving Phase 3 sufficiency and citation verification gates
 - [x] Reproducible Phase 4 synthetic, independent 5-language, stratified real-repo sample, synthetic scale, and graph-RAG benchmark harness (`benchmarks/run_phase4_benchmark.py`) and full unit/integration/E2E/Docker verification
 
-## Phase 5: Incremental Sync, Multi-Repo Scale & Hardening (Planned)
+## Phase 5: Incremental Sync, Webhooks & Hardening (Complete — `v1.0.0`)
 
-- [ ] Incremental Git diff ingestion and webhook-triggered selective re-embedding
-- [ ] Multi-repository workspace search and quota/tenant governance
-- [ ] Production observability dashboards and automated benchmark regression gates
+- [x] Commit-aware incremental Git indexing (`git diff --name-status -M -z`, targeted ancestor verification, compatibility fingerprinting, unchanged file/chunk/AST-hint/embedding reuse, full graph resolver & SCC recomputation, explicit full-rebuild fallbacks, and explicit `target_commit_sha` checkout)
+- [x] Atomic snapshot publication with canonical `Repository -> IndexingJob -> Snapshot` lock ordering, transactionally safe worker retry supersession, retention pin protection (`snapshot_retention_pins`), configurable snapshot retention cleanup, and fast `no_change` completion path
+- [x] Signed GitHub push/ping webhook ingestion (`POST /api/v1/webhooks/github` with streaming byte limits, constant-time `X-Hub-Signature-256`, canonical URL lookup, savepoint-safe delivery deduplication, remote branch-head verification preserving force-pushes/resets, and queued-job coalescing)
+- [x] Unified Phase 5 UI: incremental vs. full-rebuild triggers, commit/snapshot selector scoping Files/Symbols/Graph/Search/Ask/Embeddings, incremental diff & reuse metrics, and `History & Webhooks` management tab
+- [x] Hardening & observability: streaming ASGI `RequestHardeningMiddleware` (`api_max_request_bytes` / `webhook_max_payload_bytes`), security headers on all error/success responses, loopback `127.0.0.1` Compose bindings, zero-vulnerability dependency audits, `GET /api/v1/system/metrics`, container healthchecks + `stop_grace_period`, and documented local/private-network deployment requirements
+- [x] Reproducible Phase 5 full vs. incremental + source/index vs. deterministic embedding equivalence benchmark suite (`benchmarks/run_phase5_benchmark.py`) and full unit/integration/E2E/Docker/upgrade verification

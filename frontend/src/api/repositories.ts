@@ -1,11 +1,33 @@
 import { getApiBaseUrl } from "./system";
 
+export interface DiffSummary {
+  base_commit_sha?: string;
+  target_commit_sha?: string;
+  added_files?: number;
+  modified_files?: number;
+  deleted_files?: number;
+  renamed_files?: number;
+  unchanged_files?: number;
+  reparsed_files?: number;
+  reused_files?: number;
+  reused_chunks?: number;
+  recomputed_chunks?: number;
+  added_paths?: string[];
+  modified_paths?: string[];
+  deleted_paths?: string[];
+  renamed_paths?: string[];
+}
+
 export interface SnapshotSummary {
   id: string;
   repository_id: string;
+  parent_snapshot_id?: string | null;
   commit_sha: string;
   branch_or_ref: string;
   status: string;
+  indexing_mode?: "full" | "incremental" | "no_change" | string;
+  fallback_reason?: string | null;
+  diff_summary_json?: DiffSummary;
   parser_config_version: string;
   chunk_config: Record<string, unknown>;
   file_count: number;
@@ -18,7 +40,9 @@ export interface SnapshotSummary {
   total_source_bytes: number;
   clone_duration_ms: number | null;
   parse_duration_ms: number | null;
+  graph_recompute_duration_ms?: number | null;
   persist_duration_ms: number | null;
+  retention_protected?: boolean;
   started_at: string;
   completed_at: string | null;
   created_at: string;
@@ -28,8 +52,13 @@ export interface JobSummary {
   id: string;
   repository_id: string;
   snapshot_id: string | null;
+  base_snapshot_id?: string | null;
   requested_ref: string | null;
   resolved_commit_sha: string | null;
+  base_commit_sha?: string | null;
+  target_commit_sha?: string | null;
+  indexing_mode?: "auto" | "full" | "incremental" | "no_change" | string;
+  trigger_source?: "manual" | "webhook" | "scheduled" | string;
   status: "queued" | "running" | "completed" | "failed" | "cancelled" | string;
   current_stage: string;
   attempt_count: number;
@@ -39,6 +68,13 @@ export interface JobSummary {
   processed_files: number;
   produced_chunks: number;
   extracted_symbols: number;
+  reused_files?: number;
+  reparsed_files?: number;
+  reused_chunks?: number;
+  recomputed_chunks?: number;
+  reused_embeddings?: number;
+  fallback_reason?: string | null;
+  coalesced_count?: number;
   elapsed_seconds: number;
   error_code: string | null;
   error_message: string | null;
@@ -134,6 +170,50 @@ export interface SymbolItem {
 export interface PaginatedSymbolsResponse {
   snapshot_id: string | null;
   items: SymbolItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface PaginatedSnapshotsResponse {
+  repository_id: string;
+  latest_snapshot_id: string | null;
+  items: SnapshotSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface SnapshotCleanupResponse {
+  repository_id: string;
+  deleted_snapshot_ids: string[];
+  preserved_snapshot_ids: string[];
+  deleted_count: number;
+  preserved_count: number;
+}
+
+export interface WebhookDeliveryItem {
+  id: string;
+  delivery_id: string;
+  event_type: string;
+  repository_id: string | null;
+  repository_full_name: string;
+  branch_ref: string | null;
+  before_sha: string | null;
+  after_sha: string | null;
+  commit_timestamp: string | null;
+  signature_verified: boolean;
+  status: string;
+  status_reason: string | null;
+  indexing_job_id: string | null;
+  payload_json: Record<string, unknown>;
+  received_at: string;
+  processed_at: string | null;
+}
+
+export interface PaginatedWebhookDeliveriesResponse {
+  repository_id: string;
+  items: WebhookDeliveryItem[];
   total: number;
   limit: number;
   offset: number;
@@ -235,6 +315,7 @@ export async function getRepositoryFiles(
     language?: string;
     parseStatus?: string;
     pathPrefix?: string;
+    snapshotId?: string;
   } = {},
   signal?: AbortSignal,
 ): Promise<PaginatedFilesResponse> {
@@ -244,6 +325,7 @@ export async function getRepositoryFiles(
   if (params.language) query.set("language", params.language);
   if (params.parseStatus) query.set("parse_status", params.parseStatus);
   if (params.pathPrefix?.trim()) query.set("path_prefix", params.pathPrefix.trim());
+  if (params.snapshotId) query.set("snapshot_id", params.snapshotId);
   const qs = query.toString();
   const res = await fetch(
     `${baseUrl()}/api/v1/repositories/${encodeURIComponent(repoId)}/files${qs ? `?${qs}` : ""}`,
@@ -260,6 +342,7 @@ export async function getRepositorySymbols(
     symbolType?: string;
     language?: string;
     q?: string;
+    snapshotId?: string;
   } = {},
   signal?: AbortSignal,
 ): Promise<PaginatedSymbolsResponse> {
@@ -269,6 +352,7 @@ export async function getRepositorySymbols(
   if (params.symbolType) query.set("symbol_type", params.symbolType);
   if (params.language) query.set("language", params.language);
   if (params.q?.trim()) query.set("q", params.q.trim());
+  if (params.snapshotId) query.set("snapshot_id", params.snapshotId);
   const qs = query.toString();
   const res = await fetch(
     `${baseUrl()}/api/v1/repositories/${encodeURIComponent(repoId)}/symbols${qs ? `?${qs}` : ""}`,
@@ -280,6 +364,7 @@ export async function getRepositorySymbols(
 export async function reindexRepository(
   repoId: string,
   branchOrRef?: string,
+  mode: "auto" | "full" = "auto",
   signal?: AbortSignal,
 ): Promise<RepositorySubmissionResponse> {
   const res = await fetch(
@@ -289,11 +374,88 @@ export async function reindexRepository(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         branch_or_ref: branchOrRef?.trim() ? branchOrRef.trim() : null,
+        mode,
       }),
       signal,
     },
   );
   return parseJsonOrThrow<RepositorySubmissionResponse>(res);
+}
+
+export async function listRepositorySnapshots(
+  repoId: string,
+  params: { limit?: number; offset?: number } = {},
+  signal?: AbortSignal,
+): Promise<PaginatedSnapshotsResponse> {
+  const query = new URLSearchParams();
+  if (params.limit !== undefined) query.set("limit", String(params.limit));
+  if (params.offset !== undefined) query.set("offset", String(params.offset));
+  const qs = query.toString();
+  const res = await fetch(
+    `${baseUrl()}/api/v1/repositories/${encodeURIComponent(repoId)}/snapshots${qs ? `?${qs}` : ""}`,
+    { signal },
+  );
+  return parseJsonOrThrow<PaginatedSnapshotsResponse>(res);
+}
+
+export async function protectRepositorySnapshot(
+  repoId: string,
+  snapshotId: string,
+  protectedFlag: boolean,
+): Promise<SnapshotSummary> {
+  const res = await fetch(
+    `${baseUrl()}/api/v1/repositories/${encodeURIComponent(repoId)}/snapshots/${encodeURIComponent(snapshotId)}/protect`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ protected: protectedFlag }),
+    },
+  );
+  return parseJsonOrThrow<SnapshotSummary>(res);
+}
+
+export async function deleteRepositorySnapshot(
+  repoId: string,
+  snapshotId: string,
+): Promise<void> {
+  const res = await fetch(
+    `${baseUrl()}/api/v1/repositories/${encodeURIComponent(repoId)}/snapshots/${encodeURIComponent(snapshotId)}`,
+    { method: "DELETE" },
+  );
+  if (!res.ok) {
+    await parseJsonOrThrow<never>(res);
+  }
+}
+
+export async function cleanupRepositorySnapshots(
+  repoId: string,
+  params: { retention_count?: number; max_age_days?: number } = {},
+): Promise<SnapshotCleanupResponse> {
+  const res = await fetch(
+    `${baseUrl()}/api/v1/repositories/${encodeURIComponent(repoId)}/snapshots/cleanup`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    },
+  );
+  return parseJsonOrThrow<SnapshotCleanupResponse>(res);
+}
+
+export async function listRepositoryWebhooks(
+  repoId: string,
+  params: { limit?: number; offset?: number } = {},
+  signal?: AbortSignal,
+): Promise<PaginatedWebhookDeliveriesResponse> {
+  const query = new URLSearchParams();
+  if (params.limit !== undefined) query.set("limit", String(params.limit));
+  if (params.offset !== undefined) query.set("offset", String(params.offset));
+  const qs = query.toString();
+  const res = await fetch(
+    `${baseUrl()}/api/v1/repositories/${encodeURIComponent(repoId)}/webhooks${qs ? `?${qs}` : ""}`,
+    { signal },
+  );
+  return parseJsonOrThrow<PaginatedWebhookDeliveriesResponse>(res);
 }
 
 export async function getIndexingJob(jobId: string, signal?: AbortSignal): Promise<JobSummary> {
