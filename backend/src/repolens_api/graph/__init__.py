@@ -1,5 +1,6 @@
 """Phase 4 dependency graph extraction, storage, analysis, and RAG integration."""
 
+from repolens_api.graph.ast_hints import FileDependencyHints
 from repolens_api.graph.extractor import (
     ParsedFileInput,
     build_snapshot_dependency_graph,
@@ -24,6 +25,7 @@ from repolens_api.graph.models import (
 
 __all__ = [
     "EdgeType",
+    "FileDependencyHints",
     "GraphEdgePersistInput",
     "GraphEdgeView",
     "GraphNodePersistInput",

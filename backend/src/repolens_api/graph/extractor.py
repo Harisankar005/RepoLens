@@ -7,7 +7,7 @@ import posixpath
 import re
 import sys
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -752,12 +752,14 @@ def build_snapshot_dependency_graph(
     parsed_files: list[ParsedFileInput],
     go_module_path: str | None = None,
     abort_check: Callable[[], None] | None = None,
+    precomputed_hints: Mapping[str, FileDependencyHints] | None = None,
 ) -> SnapshotGraphExtractionResult:
     """Extract, resolve, and deduplicate the dependency graph for an indexed snapshot."""
     if abort_check is not None:
         abort_check()
     resolver = _SnapshotResolver(parsed_files=parsed_files, go_module_path=go_module_path)
     nodes_by_key: dict[str, GraphNodePersistInput] = {}
+    hints_by_file: dict[str, FileDependencyHints] = {}
 
     for pf in sorted(parsed_files, key=lambda item: item.file_path):
         if abort_check is not None:
@@ -802,11 +804,15 @@ def build_snapshot_dependency_graph(
     for pf in sorted(parsed_files, key=lambda item: item.file_path):
         if abort_check is not None:
             abort_check()
-        file_hints = extract_file_dependency_hints(
-            file_path=pf.file_path,
-            source_bytes=pf.source_bytes,
-            parsed=pf.parsed,
-        )
+        if precomputed_hints is not None and pf.file_path in precomputed_hints:
+            file_hints = precomputed_hints[pf.file_path]
+        else:
+            file_hints = extract_file_dependency_hints(
+                file_path=pf.file_path,
+                source_bytes=pf.source_bytes,
+                parsed=pf.parsed,
+            )
+        hints_by_file[pf.file_path] = file_hints
         for hint in file_hints.hints:
             if hint.source_symbol_qname:
                 src_key = symbol_node_key(pf.file_path, hint.source_symbol_qname)
@@ -990,4 +996,5 @@ def build_snapshot_dependency_graph(
         cyclic_node_count=len(scc_by_node_key),
         file_cycle_count=len(file_sccs),
         symbol_cycle_count=len(symbol_sccs),
+        hints_by_file=hints_by_file,
     )

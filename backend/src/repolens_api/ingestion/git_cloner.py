@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -10,7 +11,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from repolens_api.core.exceptions import RepoLensError, ValidationError
@@ -40,6 +41,9 @@ class GitCloneCancelledError(RepoLensError):
         super().__init__("Indexing job cancelled during repository clone.", code="job_cancelled")
 
 
+_GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+
+
 @dataclass(frozen=True, slots=True)
 class ClonedRepository:
     """Result of cloning a repository into an isolated temporary workspace."""
@@ -49,6 +53,31 @@ class ClonedRepository:
     resolved_ref: str
     checkout_size_bytes: int
     clone_duration_ms: float
+    allow_file_protocol: bool = False
+    source_clone_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GitDiffEntry:
+    """Single file status delta parsed from `git diff --name-status -M -z`."""
+
+    status: str  # A | M | D | R | C | T
+    path: str
+    old_path: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GitDiffResult:
+    """Outcome of verifying commit ancestry and computing Git file diffs."""
+
+    is_ancestor: bool
+    history_available: bool
+    fallback_reason: str | None = None
+    entries: list[GitDiffEntry] = field(default_factory=list)
+    added_paths: set[str] = field(default_factory=set)
+    modified_paths: set[str] = field(default_factory=set)
+    deleted_paths: set[str] = field(default_factory=set)
+    renamed_paths: dict[str, str] = field(default_factory=dict)  # new_path -> old_path
 
 
 def _handle_remove_readonly(
@@ -324,13 +353,22 @@ class GitCloner:
             branch_or_ref=validated_ref,
             allow_file_protocol=False,
         )
-        return self._execute_clone(
+        res = self._execute_clone(
             cmd=cmd,
             checkout_dir=checkout_dir,
             env=env,
             requested_ref=validated_ref,
             cancel_check=cancel_check,
             deadline_monotonic=deadline_monotonic,
+        )
+        return ClonedRepository(
+            checkout_dir=res.checkout_dir,
+            commit_sha=res.commit_sha,
+            resolved_ref=res.resolved_ref,
+            checkout_size_bytes=res.checkout_size_bytes,
+            clone_duration_ms=res.clone_duration_ms,
+            allow_file_protocol=False,
+            source_clone_url=repo.clone_url,
         )
 
     def clone_local_fixture(
@@ -361,13 +399,22 @@ class GitCloner:
             branch_or_ref=validated_ref,
             allow_file_protocol=True,
         )
-        return self._execute_clone(
+        res = self._execute_clone(
             cmd=cmd,
             checkout_dir=checkout_dir,
             env=env,
             requested_ref=validated_ref,
             cancel_check=cancel_check,
             deadline_monotonic=deadline_monotonic,
+        )
+        return ClonedRepository(
+            checkout_dir=res.checkout_dir,
+            commit_sha=res.commit_sha,
+            resolved_ref=res.resolved_ref,
+            checkout_size_bytes=res.checkout_size_bytes,
+            clone_duration_ms=res.clone_duration_ms,
+            allow_file_protocol=True,
+            source_clone_url=None,
         )
 
     def _execute_clone(
@@ -409,3 +456,219 @@ class GitCloner:
             checkout_size_bytes=checkout_size,
             clone_duration_ms=duration_ms,
         )
+
+
+def _has_local_commit(checkout_dir: Path, commit_sha: str, env: dict[str, str]) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(checkout_dir), "cat-file", "-e", f"{commit_sha}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+        shell=False,
+        env=env,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def _is_shallow_repo(checkout_dir: Path, env: dict[str, str]) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(checkout_dir), "rev-parse", "--is-shallow-repository"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+        shell=False,
+        env=env,
+        check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+
+
+def parse_git_diff_name_status_z(raw_output: str) -> list[GitDiffEntry]:
+    """Parse NUL-delimited output from `git diff --name-status -M -z`."""
+    tokens = raw_output.split("\0")
+    entries: list[GitDiffEntry] = []
+    idx = 0
+    while idx < len(tokens):
+        code = tokens[idx]
+        idx += 1
+        if not code:
+            continue
+        kind = code[0]
+        if kind in {"R", "C"}:
+            if idx + 1 >= len(tokens):
+                break
+            old_path = tokens[idx]
+            new_path = tokens[idx + 1]
+            idx += 2
+            entries.append(GitDiffEntry(status=kind, path=new_path, old_path=old_path))
+        else:
+            if idx >= len(tokens):
+                break
+            path = tokens[idx]
+            idx += 1
+            entries.append(GitDiffEntry(status=kind, path=path))
+    return entries
+
+
+def compute_incremental_git_diff(
+    checkout_dir: Path,
+    *,
+    base_commit_sha: str,
+    target_commit_sha: str,
+    allow_file_protocol: bool = False,
+    source_clone_url: str | None = None,
+    fetch_depth: int = 50,
+    timeout_seconds: float = 60.0,
+    cancel_check: Callable[[], bool] | None = None,
+    deadline_monotonic: float | None = None,
+) -> GitDiffResult:
+    """Verify commit ancestry and compute file diff between base and target commits."""
+    if not _GIT_SHA_RE.match(base_commit_sha) or not _GIT_SHA_RE.match(target_commit_sha):
+        return GitDiffResult(
+            is_ancestor=False,
+            history_available=False,
+            fallback_reason="invalid_commit_sha_for_diff",
+        )
+    if base_commit_sha == target_commit_sha:
+        return GitDiffResult(is_ancestor=True, history_available=True)
+
+    env = build_git_env(allowed_protocols="file" if allow_file_protocol else "https")
+
+    if not _has_local_commit(checkout_dir, base_commit_sha, env):
+        if not allow_file_protocol and source_clone_url:
+            verify_public_github_destination(source_clone_url)
+        fetch_cmd = [
+            "git",
+            "-C",
+            str(checkout_dir),
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "credential.helper=",
+            "-c",
+            f"protocol.file.allow={'always' if allow_file_protocol else 'never'}",
+            "fetch",
+            f"--deepen={max(2, fetch_depth)}",
+            "--no-tags",
+            "origin",
+        ]
+        rc, _out, _err = _run_cancellable_process(
+            fetch_cmd,
+            env=env,
+            timeout_seconds=timeout_seconds,
+            cancel_check=cancel_check,
+            deadline_monotonic=deadline_monotonic,
+        )
+        if rc != 0:
+            return GitDiffResult(
+                is_ancestor=False,
+                history_available=False,
+                fallback_reason="history_unavailable",
+            )
+
+    if not _has_local_commit(checkout_dir, base_commit_sha, env):
+        return GitDiffResult(
+            is_ancestor=False,
+            history_available=False,
+            fallback_reason="history_unavailable",
+        )
+
+    anc_proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(checkout_dir),
+            "merge-base",
+            "--is-ancestor",
+            base_commit_sha,
+            target_commit_sha,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        shell=False,
+        env=env,
+        check=False,
+    )
+    if anc_proc.returncode == 1:
+        if _is_shallow_repo(checkout_dir, env):
+            # In a shallow clone, merge-base may fail if the merge base lies deeper;
+            # treat conservatively as non_ancestor_or_shallow unless full history confirmed.
+            return GitDiffResult(
+                is_ancestor=False,
+                history_available=True,
+                fallback_reason="non_ancestor_commit",
+            )
+        return GitDiffResult(
+            is_ancestor=False,
+            history_available=True,
+            fallback_reason="non_ancestor_commit",
+        )
+    if anc_proc.returncode != 0:
+        return GitDiffResult(
+            is_ancestor=False,
+            history_available=False,
+            fallback_reason="history_unavailable",
+        )
+
+    diff_proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(checkout_dir),
+            "diff",
+            "--name-status",
+            "-M",
+            "-z",
+            base_commit_sha,
+            target_commit_sha,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        shell=False,
+        env=env,
+        check=False,
+    )
+    if diff_proc.returncode != 0:
+        return GitDiffResult(
+            is_ancestor=True,
+            history_available=False,
+            fallback_reason="git_diff_failed",
+        )
+
+    entries = parse_git_diff_name_status_z(diff_proc.stdout)
+    added: set[str] = set()
+    modified: set[str] = set()
+    deleted: set[str] = set()
+    renamed: dict[str, str] = {}
+    for entry in entries:
+        if entry.status == "A":
+            added.add(entry.path)
+        elif entry.status in {"M", "T"}:
+            modified.add(entry.path)
+        elif entry.status == "D":
+            deleted.add(entry.path)
+        elif entry.status == "R" and entry.old_path:
+            renamed[entry.path] = entry.old_path
+        elif entry.status == "C":
+            added.add(entry.path)
+
+    return GitDiffResult(
+        is_ancestor=True,
+        history_available=True,
+        entries=entries,
+        added_paths=added,
+        modified_paths=modified,
+        deleted_paths=deleted,
+        renamed_paths=renamed,
+    )

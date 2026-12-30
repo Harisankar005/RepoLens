@@ -21,12 +21,15 @@ from repolens_api.core.exceptions import StaleAttemptError
 from repolens_api.db.base import utcnow
 from repolens_api.db.embedding_store import (
     claim_embedding_job,
+    create_embedding_job,
+    get_snapshot_embedding_state,
     heartbeat_embedding_job,
     list_due_queued_embedding_jobs,
     recover_stale_embedding_jobs,
 )
 from repolens_api.db.repository_store import (
     claim_job,
+    get_job,
     heartbeat_job,
     list_due_queued_jobs,
     recover_stale_jobs,
@@ -198,10 +201,27 @@ class IndexingWorkerRunner:
                         "job_id": str(msg.job_id),
                         "attempt_token": str(attempt_token),
                         "final_status": result.final_status,
+                        "indexing_mode": result.indexing_mode,
                         "snapshot_id": str(result.snapshot_id) if result.snapshot_id else None,
                         "error_code": result.error_code,
                     },
                 )
+                if (
+                    result.final_status == "completed"
+                    and result.snapshot_id is not None
+                    and result.base_snapshot_id is not None
+                    and result.snapshot_id != result.base_snapshot_id
+                    and self._settings.auto_embed_on_incremental
+                    and (
+                        self._settings.embedding_provider == "deterministic_test"
+                        or self._settings.has_gemini_key()
+                    )
+                ):
+                    await self._maybe_enqueue_incremental_embedding(
+                        job_id=msg.job_id,
+                        new_snapshot_id=result.snapshot_id,
+                        base_snapshot_id=result.base_snapshot_id,
+                    )
             finally:
                 watcher_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -211,6 +231,61 @@ class IndexingWorkerRunner:
                 await self._queue.ack_job(msg.message_id)
         finally:
             self._semaphore.release()
+
+    async def _maybe_enqueue_incremental_embedding(
+        self,
+        *,
+        job_id: uuid.UUID,
+        new_snapshot_id: uuid.UUID,
+        base_snapshot_id: uuid.UUID,
+    ) -> None:
+        """Auto-queue an incremental embedding job when the base snapshot had embeddings."""
+        try:
+
+            def _plan(session):  # type: ignore[no-untyped-def]
+                base_state = get_snapshot_embedding_state(
+                    session,
+                    snapshot_id=base_snapshot_id,
+                    model_name=self._settings.embedding_model,
+                    dimensions=self._settings.embedding_dimensions,
+                    config_version=self._settings.embedding_config_version,
+                )
+                if base_state is None or base_state.status not in {
+                    "ready",
+                    "partial",
+                    "in_progress",
+                }:
+                    return None
+                job_row = get_job(session, job_id)
+                if job_row is None:
+                    return None
+                emb_job = create_embedding_job(
+                    session,
+                    repository_id=job_row.repository_id,
+                    snapshot_id=new_snapshot_id,
+                    model_name=self._settings.embedding_model,
+                    dimensions=self._settings.embedding_dimensions,
+                    config_version=self._settings.embedding_config_version,
+                    max_attempts=self._settings.job_max_attempts,
+                )
+                return emb_job.id
+
+            emb_job_id = await self._db.run_in_session(_plan)
+            if emb_job_id is not None:
+                await self._queue.enqueue_embedding_job(emb_job_id)
+                logger.info(
+                    "Queued incremental embedding update for new snapshot",
+                    extra={
+                        "indexing_job_id": str(job_id),
+                        "embedding_job_id": str(emb_job_id),
+                        "snapshot_id": str(new_snapshot_id),
+                    },
+                )
+        except Exception:
+            logger.warning(
+                "Unable to auto-queue incremental embedding job",
+                extra={"indexing_job_id": str(job_id), "snapshot_id": str(new_snapshot_id)},
+            )
 
     async def process_one_embedding_message(self, msg: QueuedMessage) -> None:
         """Claim and execute a single Redis Stream embedding job with attempt-token fencing."""

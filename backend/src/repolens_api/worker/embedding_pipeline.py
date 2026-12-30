@@ -188,6 +188,8 @@ class EmbeddingPipeline:
                     dimensions=provider.dimensions,
                     config_version=provider.config_version,
                     input_text=formatted,
+                    task_type=provider.document_task_type,
+                    provider_name=provider.provider_name,
                 )
                 prepared.append((chunk, formatted, input_hash))
                 if input_hash not in unique_by_hash:

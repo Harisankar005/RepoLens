@@ -521,31 +521,64 @@ def lookup_cached_embeddings_by_hash(
     """Fetch existing compatible embedding vectors by exact cache input_hash."""
     if not input_hashes:
         return {}
-    rows = session.execute(
-        select(
-            ChunkEmbedding.input_hash,
-            ChunkEmbedding.embedding,
-            ChunkEmbedding.token_count,
-        ).where(
-            ChunkEmbedding.input_hash.in_(input_hashes),
-            ChunkEmbedding.model_name == model_name,
-            ChunkEmbedding.dimensions == dimensions,
-            ChunkEmbedding.config_version == config_version,
-        )
-    ).all()
     cached: dict[str, tuple[tuple[float, ...], int | None]] = {}
-    for input_hash, raw_vec, tok in rows:
-        key = str(input_hash)
-        if key in cached:
-            continue
-        try:
-            vec = parse_pgvector_literal(raw_vec)
-        except ValueError:
-            continue
-        if len(vec) == dimensions:
-            token_val = int(tok) if isinstance(tok, (int, float)) else None
-            cached[key] = (vec, token_val)
+    unique_hashes = list(dict.fromkeys(input_hashes))
+    for idx in range(0, len(unique_hashes), 500):
+        batch = unique_hashes[idx : idx + 500]
+        rows = session.execute(
+            select(
+                ChunkEmbedding.input_hash,
+                ChunkEmbedding.embedding,
+                ChunkEmbedding.token_count,
+            ).where(
+                ChunkEmbedding.input_hash.in_(batch),
+                ChunkEmbedding.model_name == model_name,
+                ChunkEmbedding.dimensions == dimensions,
+                ChunkEmbedding.config_version == config_version,
+            )
+        ).all()
+        for input_hash, raw_vec, tok in rows:
+            key = str(input_hash)
+            if key in cached:
+                continue
+            try:
+                vec = parse_pgvector_literal(raw_vec)
+            except ValueError:
+                continue
+            if len(vec) == dimensions:
+                token_val = int(tok) if isinstance(tok, (int, float)) else None
+                cached[key] = (vec, token_val)
     return cached
+
+
+def find_existing_cached_hashes(
+    session: Session,
+    *,
+    input_hashes: list[str],
+    model_name: str,
+    dimensions: int,
+    config_version: str,
+) -> set[str]:
+    """Return subset of input_hashes that already have compatible persisted embeddings."""
+    if not input_hashes:
+        return set()
+    found: set[str] = set()
+    unique_hashes = list(dict.fromkeys(input_hashes))
+    for idx in range(0, len(unique_hashes), 500):
+        batch = unique_hashes[idx : idx + 500]
+        rows = session.scalars(
+            select(ChunkEmbedding.input_hash)
+            .where(
+                ChunkEmbedding.input_hash.in_(batch),
+                ChunkEmbedding.model_name == model_name,
+                ChunkEmbedding.dimensions == dimensions,
+                ChunkEmbedding.config_version == config_version,
+            )
+            .distinct()
+        )
+        for h in rows:
+            found.add(str(h))
+    return found
 
 
 def persist_chunk_embeddings_batch(

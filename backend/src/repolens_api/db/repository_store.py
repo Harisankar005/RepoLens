@@ -15,12 +15,14 @@ from repolens_api.core.exceptions import ConflictError, NotFoundError, StaleAtte
 from repolens_api.db.base import utcnow
 from repolens_api.db.models import (
     CodeChunk,
+    EmbeddingJob,
     GraphEdge,
     GraphNode,
     IndexedFile,
     IndexingJob,
     Repository,
     Snapshot,
+    SnapshotRetentionPin,
     Symbol,
 )
 from repolens_api.graph.models import GraphEdgePersistInput, GraphNodePersistInput
@@ -48,6 +50,26 @@ class FilePersistInput:
     line_count: int
     parse_status: str
     parse_error: str | None
+    dependency_hints_json: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BaseSnapshotFileData:
+    """Persisted file, chunks, and symbols loaded from a base snapshot for incremental reuse."""
+
+    file: IndexedFile
+    chunks: list[CodeChunk]
+    symbols: list[Symbol]
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotRetentionCleanupResult:
+    """Summary of snapshot retention pruning with active-snapshot protection."""
+
+    deleted_snapshot_ids: list[uuid.UUID]
+    preserved_snapshot_ids: list[uuid.UUID]
+    deleted_count: int
+    preserved_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,12 +146,39 @@ def create_indexing_job(
     repository_id: uuid.UUID,
     requested_ref: str | None,
     max_attempts: int,
+    indexing_mode: str = "auto",
+    trigger_source: str = "manual",
+    target_commit_sha: str | None = None,
+    webhook_delivery_id: uuid.UUID | None = None,
 ) -> IndexingJob:
     """Create a queued indexing job, rejecting duplicate active jobs for the repository."""
+    active = session.scalar(
+        select(IndexingJob)
+        .where(
+            IndexingJob.repository_id == repository_id,
+            IndexingJob.status.in_(["queued", "running"]),
+        )
+        .limit(1)
+    )
+    if active is not None:
+        raise ConflictError(
+            "An indexing job is already queued or running for this repository.",
+            code="indexing_already_active",
+            details={
+                "repository_id": str(repository_id),
+                "active_job_id": str(active.id),
+                "active_status": active.status,
+            },
+        )
+
     now = utcnow()
     job = IndexingJob(
         repository_id=repository_id,
         requested_ref=requested_ref,
+        target_commit_sha=target_commit_sha,
+        indexing_mode=indexing_mode,
+        trigger_source=trigger_source,
+        webhook_delivery_id=webhook_delivery_id,
         status="queued",
         current_stage="queued",
         attempt_count=0,
@@ -141,10 +190,13 @@ def create_indexing_job(
     try:
         with session.begin_nested():
             session.add(job)
+            session.execute(
+                update(Repository).where(Repository.id == repository_id).values(updated_at=now)
+            )
             session.flush()
         return job
     except IntegrityError as exc:
-        active = session.scalar(
+        active_retry = session.scalar(
             select(IndexingJob)
             .where(
                 IndexingJob.repository_id == repository_id,
@@ -153,9 +205,9 @@ def create_indexing_job(
             .limit(1)
         )
         details: dict[str, object] = {"repository_id": str(repository_id)}
-        if active is not None:
-            details["active_job_id"] = str(active.id)
-            details["active_status"] = active.status
+        if active_retry is not None:
+            details["active_job_id"] = str(active_retry.id)
+            details["active_status"] = active_retry.status
         raise ConflictError(
             "An indexing job is already queued or running for this repository.",
             code="indexing_already_active",
@@ -222,6 +274,22 @@ def claim_job(
         session.flush()
         return None
 
+    # Serialize concurrent execution per repository: wait if another job for this repo is running.
+    other_running = session.scalar(
+        select(IndexingJob.id)
+        .where(
+            IndexingJob.repository_id == job.repository_id,
+            IndexingJob.status == "running",
+            IndexingJob.id != job.id,
+        )
+        .limit(1)
+    )
+    if other_running is not None:
+        job.next_retry_at = now + timedelta(seconds=2)
+        job.updated_at = now
+        session.flush()
+        return None
+
     job.status = "running"
     job.current_stage = "validating"
     job.worker_id = worker_id
@@ -251,6 +319,15 @@ def update_job_progress(
     produced_chunks: int | None = None,
     extracted_symbols: int | None = None,
     snapshot_id: uuid.UUID | None = None,
+    indexing_mode: str | None = None,
+    base_snapshot_id: uuid.UUID | None = None,
+    base_commit_sha: str | None = None,
+    reused_files: int | None = None,
+    reparsed_files: int | None = None,
+    reused_chunks: int | None = None,
+    recomputed_chunks: int | None = None,
+    reused_embeddings: int | None = None,
+    fallback_reason: str | None = None,
 ) -> bool:
     """Update job progress and heartbeat for the owning attempt; raise if fenced."""
     now = utcnow()
@@ -272,6 +349,24 @@ def update_job_progress(
         values["extracted_symbols"] = extracted_symbols
     if snapshot_id is not None:
         values["snapshot_id"] = snapshot_id
+    if indexing_mode is not None:
+        values["indexing_mode"] = indexing_mode
+    if base_snapshot_id is not None:
+        values["base_snapshot_id"] = base_snapshot_id
+    if base_commit_sha is not None:
+        values["base_commit_sha"] = base_commit_sha
+    if reused_files is not None:
+        values["reused_files"] = reused_files
+    if reparsed_files is not None:
+        values["reparsed_files"] = reparsed_files
+    if reused_chunks is not None:
+        values["reused_chunks"] = reused_chunks
+    if recomputed_chunks is not None:
+        values["recomputed_chunks"] = recomputed_chunks
+    if reused_embeddings is not None:
+        values["reused_embeddings"] = reused_embeddings
+    if fallback_reason is not None:
+        values["fallback_reason"] = fallback_reason
 
     cancel_flag = session.execute(
         update(IndexingJob)
@@ -335,9 +430,50 @@ def mark_job_completed(
     processed_files: int,
     produced_chunks: int,
     extracted_symbols: int,
+    indexing_mode: str | None = None,
+    base_snapshot_id: uuid.UUID | None = None,
+    base_commit_sha: str | None = None,
+    reused_files: int = 0,
+    reparsed_files: int = 0,
+    reused_chunks: int = 0,
+    recomputed_chunks: int = 0,
+    reused_embeddings: int = 0,
+    fallback_reason: str | None = None,
+    current_stage: str = "completed",
 ) -> None:
     """Transition an indexing job to completed after verifying attempt ownership."""
     now = utcnow()
+    values: dict[str, Any] = {
+        "status": "completed",
+        "current_stage": current_stage,
+        "snapshot_id": snapshot_id,
+        "discovered_files": discovered_files,
+        "processed_files": processed_files,
+        "produced_chunks": produced_chunks,
+        "extracted_symbols": extracted_symbols,
+        "reused_files": reused_files,
+        "reparsed_files": reparsed_files,
+        "reused_chunks": reused_chunks,
+        "recomputed_chunks": recomputed_chunks,
+        "reused_embeddings": reused_embeddings,
+        "attempt_token": None,
+        "worker_id": None,
+        "heartbeat_at": now,
+        "completed_at": now,
+        "updated_at": now,
+        "error_code": None,
+        "error_message": None,
+        "retryable": False,
+    }
+    if indexing_mode is not None:
+        values["indexing_mode"] = indexing_mode
+    if base_snapshot_id is not None:
+        values["base_snapshot_id"] = base_snapshot_id
+    if base_commit_sha is not None:
+        values["base_commit_sha"] = base_commit_sha
+    if fallback_reason is not None:
+        values["fallback_reason"] = fallback_reason
+
     updated_id = session.execute(
         update(IndexingJob)
         .where(
@@ -346,23 +482,7 @@ def mark_job_completed(
             IndexingJob.attempt_token == attempt_token,
             IndexingJob.cancel_requested.is_(False),
         )
-        .values(
-            status="completed",
-            current_stage="completed",
-            snapshot_id=snapshot_id,
-            discovered_files=discovered_files,
-            processed_files=processed_files,
-            produced_chunks=produced_chunks,
-            extracted_symbols=extracted_symbols,
-            attempt_token=None,
-            worker_id=None,
-            heartbeat_at=now,
-            completed_at=now,
-            updated_at=now,
-            error_code=None,
-            error_message=None,
-            retryable=False,
-        )
+        .values(**values)
         .returning(IndexingJob.id)
     ).scalar_one_or_none()
     if updated_id is None:
@@ -370,6 +490,67 @@ def mark_job_completed(
             f"Completion rejected: job '{job_id}' ownership was lost or cancelled.",
             details={"job_id": str(job_id), "attempt_token": str(attempt_token)},
         )
+
+
+def complete_no_change_job(
+    session: Session,
+    *,
+    job_id: uuid.UUID,
+    attempt_token: uuid.UUID,
+    base_snapshot_id: uuid.UUID,
+    commit_sha: str,
+    discovered_files: int,
+    reused_chunks: int,
+    extracted_symbols: int,
+    reused_embeddings: int = 0,
+    fallback_reason: str = "no_change_same_commit",
+    statement_timeout_ms: int | None = None,
+) -> Snapshot:
+    """Complete a no-change update cleanly under attempt fencing without new snapshot rows."""
+    if statement_timeout_ms is not None and statement_timeout_ms > 0:
+        session.execute(text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}"))
+
+    job = session.scalar(select(IndexingJob).where(IndexingJob.id == job_id).with_for_update())
+    if job is None or job.status != "running" or job.attempt_token != attempt_token:
+        raise StaleAttemptError(
+            f"No-change completion rejected: job '{job_id}' attempt token is stale.",
+            details={"job_id": str(job_id), "attempt_token": str(attempt_token)},
+        )
+    if job.cancel_requested:
+        raise ConflictError(
+            f"No-change completion aborted: cancellation was requested for job '{job_id}'.",
+            code="job_cancelled",
+            details={"job_id": str(job_id)},
+        )
+
+    base_snap = session.get(Snapshot, base_snapshot_id)
+    if base_snap is None or base_snap.status != "completed":
+        raise ConflictError(
+            f"Base snapshot '{base_snapshot_id}' is unavailable for no-change completion.",
+            code="base_snapshot_unavailable",
+        )
+
+    mark_job_completed(
+        session,
+        job_id=job_id,
+        attempt_token=attempt_token,
+        snapshot_id=base_snap.id,
+        discovered_files=discovered_files,
+        processed_files=discovered_files,
+        produced_chunks=reused_chunks,
+        extracted_symbols=extracted_symbols,
+        indexing_mode="no_change",
+        base_snapshot_id=base_snap.id,
+        base_commit_sha=commit_sha,
+        reused_files=discovered_files,
+        reparsed_files=0,
+        reused_chunks=reused_chunks,
+        recomputed_chunks=0,
+        reused_embeddings=reused_embeddings,
+        fallback_reason=fallback_reason,
+        current_stage="completed_no_change",
+    )
+    return base_snap
 
 
 def mark_job_failed_or_retry(
@@ -592,6 +773,11 @@ def publish_snapshot_atomically(
     graph_file_cycle_count: int = 0,
     graph_symbol_cycle_count: int = 0,
     graph_scc_computed: bool = True,
+    parent_snapshot_id: uuid.UUID | None = None,
+    indexing_mode: str = "full",
+    fallback_reason: str | None = None,
+    diff_summary_json: dict[str, Any] | None = None,
+    graph_recompute_duration_ms: float | None = None,
 ) -> Snapshot:
     """Persist an indexed snapshot and promote it atomically as the repository's latest."""
     import time
@@ -602,9 +788,13 @@ def publish_snapshot_atomically(
     total_source_bytes = sum(f.size_bytes for f in files)
     snapshot = Snapshot(
         repository_id=repository_id,
+        parent_snapshot_id=parent_snapshot_id,
         commit_sha=commit_sha,
         branch_or_ref=branch_or_ref,
         status="indexing",
+        indexing_mode=indexing_mode,
+        fallback_reason=fallback_reason,
+        diff_summary_json=diff_summary_json or {},
         parser_config_version=parser_config_version,
         chunk_config=chunk_config,
         file_count=len(files),
@@ -622,6 +812,11 @@ def publish_snapshot_atomically(
         total_source_bytes=total_source_bytes,
         clone_duration_ms=round(clone_duration_ms, 2),
         parse_duration_ms=round(parse_duration_ms, 2),
+        graph_recompute_duration_ms=(
+            round(graph_recompute_duration_ms, 2)
+            if graph_recompute_duration_ms is not None
+            else None
+        ),
         started_at=started_at,
         created_at=now,
     )
@@ -644,6 +839,7 @@ def publish_snapshot_atomically(
                 line_count=f.line_count,
                 parse_status=f.parse_status,
                 parse_error=f.parse_error,
+                dependency_hints_json=f.dependency_hints_json,
                 created_at=now,
             )
         )
@@ -863,6 +1059,17 @@ def publish_snapshot_and_complete_job(
     graph_symbol_cycle_count: int = 0,
     graph_scc_computed: bool = True,
     statement_timeout_ms: int | None = None,
+    parent_snapshot_id: uuid.UUID | None = None,
+    base_commit_sha: str | None = None,
+    indexing_mode: str = "full",
+    fallback_reason: str | None = None,
+    diff_summary_json: dict[str, Any] | None = None,
+    graph_recompute_duration_ms: float | None = None,
+    reused_files: int = 0,
+    reparsed_files: int | None = None,
+    reused_chunks: int = 0,
+    recomputed_chunks: int | None = None,
+    reused_embeddings: int = 0,
 ) -> Snapshot:
     """Atomically verify job ownership & non-cancellation, publish snapshot, and complete job.
 
@@ -914,7 +1121,14 @@ def publish_snapshot_and_complete_job(
         graph_file_cycle_count=graph_file_cycle_count,
         graph_symbol_cycle_count=graph_symbol_cycle_count,
         graph_scc_computed=graph_scc_computed,
+        parent_snapshot_id=parent_snapshot_id,
+        indexing_mode=indexing_mode,
+        fallback_reason=fallback_reason,
+        diff_summary_json=diff_summary_json,
+        graph_recompute_duration_ms=graph_recompute_duration_ms,
     )
+    resolved_reparsed = reparsed_files if reparsed_files is not None else len(files)
+    resolved_recomputed = recomputed_chunks if recomputed_chunks is not None else len(chunks)
     mark_job_completed(
         session,
         job_id=job_id,
@@ -924,6 +1138,16 @@ def publish_snapshot_and_complete_job(
         processed_files=len(files),
         produced_chunks=len(chunks),
         extracted_symbols=len(symbols),
+        indexing_mode=indexing_mode,
+        base_snapshot_id=parent_snapshot_id,
+        base_commit_sha=base_commit_sha,
+        reused_files=reused_files,
+        reparsed_files=resolved_reparsed,
+        reused_chunks=reused_chunks,
+        recomputed_chunks=resolved_recomputed,
+        reused_embeddings=reused_embeddings,
+        fallback_reason=fallback_reason,
+        current_stage="completed_no_change" if indexing_mode == "no_change" else "completed",
     )
     return snapshot
 
@@ -1067,3 +1291,258 @@ def list_snapshot_symbols(
     ).all()
     items = [(row[0], str(row[1]), str(row[2])) for row in rows]
     return items, total
+
+
+def load_base_snapshot_data(
+    session: Session,
+    *,
+    snapshot_id: uuid.UUID,
+) -> dict[str, BaseSnapshotFileData]:
+    """Load persisted files, chunks, and symbols from a base snapshot keyed by file path."""
+    files = list(
+        session.scalars(
+            select(IndexedFile)
+            .where(IndexedFile.snapshot_id == snapshot_id)
+            .order_by(asc(IndexedFile.path))
+        )
+    )
+    if not files:
+        return {}
+
+    chunks = list(
+        session.scalars(
+            select(CodeChunk)
+            .where(CodeChunk.snapshot_id == snapshot_id)
+            .order_by(asc(CodeChunk.file_id), asc(CodeChunk.chunk_index))
+        )
+    )
+    symbols = list(
+        session.scalars(
+            select(Symbol)
+            .where(Symbol.snapshot_id == snapshot_id)
+            .order_by(asc(Symbol.file_id), asc(Symbol.start_line), asc(Symbol.start_byte))
+        )
+    )
+    chunks_by_file: dict[uuid.UUID, list[CodeChunk]] = {}
+    for c in chunks:
+        chunks_by_file.setdefault(c.file_id, []).append(c)
+
+    symbols_by_file: dict[uuid.UUID, list[Symbol]] = {}
+    for s in symbols:
+        symbols_by_file.setdefault(s.file_id, []).append(s)
+
+    return {
+        f.path: BaseSnapshotFileData(
+            file=f,
+            chunks=chunks_by_file.get(f.id, []),
+            symbols=symbols_by_file.get(f.id, []),
+        )
+        for f in files
+    }
+
+
+def list_repository_snapshots(
+    session: Session,
+    *,
+    repository_id: uuid.UUID,
+    limit: int = 25,
+    offset: int = 0,
+) -> tuple[list[Snapshot], int]:
+    """List snapshots for a repository ordered newest-first."""
+    total = int(
+        session.scalar(
+            select(func.count(Snapshot.id)).where(Snapshot.repository_id == repository_id)
+        )
+        or 0
+    )
+    items = list(
+        session.scalars(
+            select(Snapshot)
+            .where(Snapshot.repository_id == repository_id)
+            .order_by(desc(Snapshot.created_at))
+            .limit(limit)
+            .offset(offset)
+        )
+    )
+    return items, total
+
+
+def set_snapshot_retention_protection(
+    session: Session,
+    *,
+    repository_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+    protected: bool,
+) -> Snapshot:
+    """Toggle explicit retention protection via SnapshotRetentionPin (keeps Snapshot immutable)."""
+    snap = session.scalar(
+        select(Snapshot).where(Snapshot.id == snapshot_id, Snapshot.repository_id == repository_id)
+    )
+    if snap is None:
+        raise NotFoundError(
+            f"Snapshot '{snapshot_id}' was not found for repository '{repository_id}'.",
+            code="snapshot_not_found",
+        )
+    existing_pin = session.get(SnapshotRetentionPin, snapshot_id)
+    if protected and existing_pin is None:
+        session.add(SnapshotRetentionPin(snapshot_id=snapshot_id, pinned_at=utcnow()))
+    elif not protected and existing_pin is not None:
+        session.delete(existing_pin)
+    session.flush()
+    return snap
+
+
+def list_pinned_snapshot_ids(
+    session: Session,
+    *,
+    repository_id: uuid.UUID,
+) -> set[uuid.UUID]:
+    """Return snapshot IDs explicitly pinned against retention cleanup."""
+    rows = session.scalars(
+        select(SnapshotRetentionPin.snapshot_id)
+        .join(Snapshot, Snapshot.id == SnapshotRetentionPin.snapshot_id)
+        .where(Snapshot.repository_id == repository_id)
+    )
+    return set(rows)
+
+
+def _collect_protected_snapshot_ids(
+    session: Session,
+    *,
+    repository_id: uuid.UUID,
+    repo_latest_snapshot_id: uuid.UUID | None,
+) -> set[uuid.UUID]:
+    protected: set[uuid.UUID] = set()
+    if repo_latest_snapshot_id is not None:
+        protected.add(repo_latest_snapshot_id)
+
+    protected.update(list_pinned_snapshot_ids(session, repository_id=repository_id))
+
+    for active_job in session.scalars(
+        select(IndexingJob).where(
+            IndexingJob.repository_id == repository_id,
+            IndexingJob.status.in_(["queued", "running"]),
+        )
+    ):
+        if active_job.snapshot_id is not None:
+            protected.add(active_job.snapshot_id)
+        if active_job.base_snapshot_id is not None:
+            protected.add(active_job.base_snapshot_id)
+
+    for active_emb in session.scalars(
+        select(EmbeddingJob).where(
+            EmbeddingJob.repository_id == repository_id,
+            EmbeddingJob.status.in_(["queued", "running"]),
+        )
+    ):
+        protected.add(active_emb.snapshot_id)
+
+    return protected
+
+
+def delete_snapshot_safely(
+    session: Session,
+    *,
+    repository_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+) -> None:
+    """Delete a historical snapshot if not active, in-flight, or retention-protected."""
+    repo = session.scalar(
+        select(Repository).where(Repository.id == repository_id).with_for_update()
+    )
+    if repo is None:
+        raise NotFoundError(
+            f"Repository '{repository_id}' was not found.",
+            code="repository_not_found",
+        )
+    snap = session.scalar(
+        select(Snapshot).where(Snapshot.id == snapshot_id, Snapshot.repository_id == repository_id)
+    )
+    if snap is None:
+        raise NotFoundError(
+            f"Snapshot '{snapshot_id}' was not found for repository '{repository_id}'.",
+            code="snapshot_not_found",
+        )
+
+    protected_ids = _collect_protected_snapshot_ids(
+        session,
+        repository_id=repository_id,
+        repo_latest_snapshot_id=repo.latest_snapshot_id,
+    )
+    is_pinned = session.get(SnapshotRetentionPin, snap.id) is not None
+    if snap.id in protected_ids or snap.status == "indexing" or is_pinned:
+        raise ConflictError(
+            f"Snapshot '{snapshot_id}' is protected or active and cannot be deleted.",
+            code="snapshot_protected",
+            details={
+                "snapshot_id": str(snapshot_id),
+                "is_latest": snap.id == repo.latest_snapshot_id,
+                "retention_protected": is_pinned,
+                "status": snap.status,
+            },
+        )
+    session.delete(snap)
+    session.flush()
+
+
+def cleanup_repository_snapshots(
+    session: Session,
+    *,
+    repository_id: uuid.UUID,
+    retention_count: int,
+    max_age_days: int = 30,
+) -> SnapshotRetentionCleanupResult:
+    """Apply configurable snapshot retention while preserving active and pinned snapshots."""
+    repo = session.scalar(
+        select(Repository).where(Repository.id == repository_id).with_for_update()
+    )
+    if repo is None:
+        raise NotFoundError(
+            f"Repository '{repository_id}' was not found.",
+            code="repository_not_found",
+        )
+
+    protected_ids = _collect_protected_snapshot_ids(
+        session,
+        repository_id=repository_id,
+        repo_latest_snapshot_id=repo.latest_snapshot_id,
+    )
+    all_snaps = list(
+        session.scalars(
+            select(Snapshot)
+            .where(Snapshot.repository_id == repository_id)
+            .order_by(desc(Snapshot.created_at))
+        )
+    )
+
+    completed_kept = 0
+    for snap in all_snaps:
+        if snap.status == "indexing":
+            protected_ids.add(snap.id)
+        if snap.status == "completed" and completed_kept < max(1, retention_count):
+            protected_ids.add(snap.id)
+            completed_kept += 1
+
+    age_cutoff = utcnow() - timedelta(days=max_age_days) if max_age_days > 0 else None
+
+    deleted_ids: list[uuid.UUID] = []
+    preserved_ids: list[uuid.UUID] = []
+    for snap in all_snaps:
+        if snap.id in protected_ids:
+            preserved_ids.append(snap.id)
+            continue
+        # Any completed snapshot beyond retention_count is eligible; failed/cancelled snapshots
+        # older than age_cutoff (or if max_age_days == 0, immediately) are also eligible.
+        if snap.status == "completed" or age_cutoff is None or snap.created_at < age_cutoff:
+            session.delete(snap)
+            deleted_ids.append(snap.id)
+        else:
+            preserved_ids.append(snap.id)
+
+    session.flush()
+    return SnapshotRetentionCleanupResult(
+        deleted_snapshot_ids=deleted_ids,
+        preserved_snapshot_ids=preserved_ids,
+        deleted_count=len(deleted_ids),
+        preserved_count=len(preserved_ids),
+    )

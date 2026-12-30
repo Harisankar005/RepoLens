@@ -92,6 +92,7 @@ class SnapshotGraphExtractionResult:
     cyclic_node_count: int = 0
     file_cycle_count: int = 0
     symbol_cycle_count: int = 0
+    hints_by_file: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

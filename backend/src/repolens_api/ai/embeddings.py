@@ -174,13 +174,17 @@ def build_embedding_cache_key(
     dimensions: int,
     config_version: str,
     input_text: str,
+    task_type: str = "RETRIEVAL_DOCUMENT",
+    provider_name: str = "gemini",
 ) -> str:
-    """Compute SHA-256 cache identity covering exact input, model, dimension, and config."""
+    """Compute SHA-256 cache key over input, model, dim, task type, provider, and config."""
     canonical = json.dumps(
         {
             "model_name": model_name,
             "dimensions": dimensions,
             "config_version": config_version,
+            "task_type": task_type,
+            "provider_name": provider_name,
             "input_text": input_text,
         },
         sort_keys=True,
@@ -238,6 +242,9 @@ class EmbeddingProvider(Protocol):
 
     @property
     def max_input_chars(self) -> int: ...
+
+    @property
+    def document_task_type(self) -> str: ...
 
     async def embed_documents(
         self,
@@ -340,6 +347,10 @@ class GeminiEmbeddingProvider:
     @property
     def max_input_chars(self) -> int:
         return self._spec.max_input_chars
+
+    @property
+    def document_task_type(self) -> str:
+        return "RETRIEVAL_DOCUMENT" if self._spec.supports_task_type else "none"
 
     async def _call_embed_content_with_retry(
         self,
@@ -630,6 +641,10 @@ class DeterministicTestEmbeddingProvider:
     @property
     def max_input_chars(self) -> int:
         return self._spec.max_input_chars
+
+    @property
+    def document_task_type(self) -> str:
+        return "RETRIEVAL_DOCUMENT" if self._spec.supports_task_type else "none"
 
     def _embed_text(self, text: str) -> tuple[float, ...]:
         buckets = [0.0] * self._dimensions
