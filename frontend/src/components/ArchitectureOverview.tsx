@@ -27,9 +27,9 @@ const FALLBACK_CAPABILITIES: PhaseCapability[] = [
     id: "hybrid-rag",
     name: "Hybrid Retrieval & Citation-Backed RAG",
     target_phase: "Phase 3",
-    status: "planned",
+    status: "implemented",
     summary:
-      "pgvector HNSW + PostgreSQL lexical search fused with RRF and Gemini citation synthesis.",
+      "pgvector HNSW + PostgreSQL lexical search fused with RRF and Gemini citation synthesis with SSE streaming.",
   },
   {
     id: "dependency-graph",
@@ -56,7 +56,7 @@ export function ArchitectureOverview({ capabilities }: ArchitectureOverviewProps
         Subsystem Implementation Status
       </h2>
       <p className="text-secondary mt-1 text-sm">
-        Phases 1 and 2 are active and verified; Phase 3–5 capabilities remain explicitly marked as
+        Phases 1–3 are active and verified; Phase 4–5 capabilities remain explicitly marked as
         planned until implemented and tested.
       </p>
 

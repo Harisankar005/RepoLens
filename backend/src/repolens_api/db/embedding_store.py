@@ -526,24 +526,25 @@ def lookup_cached_embeddings_by_hash(
             ChunkEmbedding.input_hash,
             ChunkEmbedding.embedding,
             ChunkEmbedding.token_count,
-        )
-        .where(
+        ).where(
             ChunkEmbedding.input_hash.in_(input_hashes),
             ChunkEmbedding.model_name == model_name,
             ChunkEmbedding.dimensions == dimensions,
             ChunkEmbedding.config_version == config_version,
         )
-        .distinct(ChunkEmbedding.input_hash)
     ).all()
     cached: dict[str, tuple[tuple[float, ...], int | None]] = {}
     for input_hash, raw_vec, tok in rows:
+        key = str(input_hash)
+        if key in cached:
+            continue
         try:
             vec = parse_pgvector_literal(raw_vec)
         except ValueError:
             continue
         if len(vec) == dimensions:
             token_val = int(tok) if isinstance(tok, (int, float)) else None
-            cached[str(input_hash)] = (vec, token_val)
+            cached[key] = (vec, token_val)
     return cached
 
 

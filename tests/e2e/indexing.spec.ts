@@ -22,19 +22,53 @@ test.describe("Phase 2 Repository Ingestion & AST Indexing", () => {
     const refInput = page.getByLabel(/Branch or Tag/i);
     await refInput.fill("main");
 
+    const submitPromise = page.waitForResponse(
+      (res) => res.url().endsWith("/api/v1/repositories") && res.request().method() === "POST",
+    );
     await page.getByRole("button", { name: /Index Repository/i }).click();
+    const submitRes = await submitPromise;
+    expect(submitRes.status()).toBe(202);
+    const submitBody = (await submitRes.json()) as {
+      repository: { id: string };
+      job: { id: string };
+    };
 
-    // Wait for the repository to appear and reach Completed state via live worker polling.
-    await expect(page.getByText("repolens-e2e/sample-polyglot").first()).toBeVisible({
+    // Wait until the React UI receives the repository detail for this exact completed indexing job.
+    await page.waitForResponse(
+      async (res) => {
+        if (
+          !res.url().endsWith(`/api/v1/repositories/${submitBody.repository.id}`) ||
+          res.request().method() !== "GET" ||
+          res.status() !== 200
+        ) {
+          return false;
+        }
+        try {
+          const data = (await res.json()) as {
+            repository?: { latest_job?: { id?: string; status?: string } };
+          };
+          return (
+            data.repository?.latest_job?.id === submitBody.job.id &&
+            data.repository?.latest_job?.status === "completed"
+          );
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 25_000 },
+    );
+
+    // Wait for the selected repository detail panel to finish indexing and show Completed.
+    const detailSection = page.locator("#repository-detail");
+    await expect(detailSection).toBeVisible({ timeout: 15_000 });
+    await expect(detailSection.getByRole("heading", { name: "repolens-e2e/sample-polyglot" })).toBeVisible({
       timeout: 15_000,
     });
-    await expect(
-      page.locator("#repositories").getByText("Completed", { exact: true }).first(),
-    ).toBeVisible({ timeout: 25_000 });
+    await expect(detailSection.getByText("Completed", { exact: true })).toBeVisible({
+      timeout: 25_000,
+    });
 
     // Verify detail panel shows real indexed files, symbols, and language distribution.
-    const detailSection = page.locator("#repository-detail");
-    await expect(detailSection).toBeVisible();
     const filesPanel = detailSection.getByRole("tabpanel", { name: /Files/i });
     await expect(filesPanel.getByText("src/engine.py")).toBeVisible();
     await expect(filesPanel.getByText("src/client.ts")).toBeVisible();
@@ -46,10 +80,21 @@ test.describe("Phase 2 Repository Ingestion & AST Indexing", () => {
     await expect(symbolsPanel.getByRole("cell", { name: "IndexEngine.run", exact: true })).toBeVisible();
     await expect(symbolsPanel.getByRole("cell", { name: "checkStatus", exact: true })).toBeVisible();
 
-    // Generate embeddings for the indexed repository using deterministic CI provider.
-    const embedBtn = detailSection.getByRole("button", { name: /Generate Embeddings|Resume Embeddings/i });
-    if (await embedBtn.isVisible() && await embedBtn.isEnabled()) {
+    // Wait for Embedding Readiness panel to load, then trigger embeddings if not already ready.
+    await expect(detailSection.getByRole("heading", { name: "Embedding Readiness" })).toBeVisible({
+      timeout: 15_000,
+    });
+    const embedBtn = detailSection.getByRole("button", {
+      name: /Generate Embeddings|Resume Embeddings|Embeddings Up to Date/i,
+    });
+    await expect(embedBtn).toBeVisible({ timeout: 10_000 });
+    if (await embedBtn.isEnabled()) {
+      const embedPromise = page.waitForResponse(
+        (res) => res.url().includes("/embed") && res.request().method() === "POST",
+      );
       await embedBtn.click();
+      const embedRes = await embedPromise;
+      expect(embedRes.status()).toBe(202);
     }
     await expect(detailSection.getByText("Embeddings Ready")).toBeVisible({ timeout: 25_000 });
 

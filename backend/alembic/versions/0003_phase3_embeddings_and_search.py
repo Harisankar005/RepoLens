@@ -1,6 +1,6 @@
 """Phase 3 versioned embedding storage, readiness metadata, and hybrid search indexes.
 
-Revision ID: 0003_phase3_embeddings_and_search
+Revision ID: 0003_phase3_embeddings_search
 Revises: 0002_job_attempt_token
 Create Date: 2026-12-30 00:00:00.000000+00:00
 """
@@ -15,7 +15,7 @@ from sqlalchemy.dialects import postgresql
 
 from repolens_api.db.base import UnfixedVector
 
-revision: str = "0003_phase3_embeddings_and_search"
+revision: str = "0003_phase3_embeddings_search"
 down_revision: str | Sequence[str] | None = "0002_job_attempt_token"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
