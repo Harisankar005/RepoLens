@@ -185,8 +185,7 @@ export function AskCodebasePanel({
           <span key={`cit-${idx}`} className="inline-flex flex-wrap items-center gap-1 mx-0.5">
             {ids.map((eid) => {
               const cit = citationByEvidenceId.get(eid);
-              const retrieved = retrievalInfo?.chunks.find((c) => c.evidence_id === eid);
-              const targetChunkId = cit?.chunk_id ?? retrieved?.chunk_id;
+              const targetChunkId = cit?.chunk_id;
               if (!targetChunkId) {
                 return (
                   <span key={eid} className="font-mono text-xs text-secondary">
