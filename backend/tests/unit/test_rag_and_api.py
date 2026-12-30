@@ -678,6 +678,7 @@ async def test_rag_abstention_categories_partial_claims_and_sse_verification_gat
     gen_prov = GeminiGenerationProvider(
         api_key=secret,
         model_name="gemini-helium",
+        max_retries=0,
         client_factory=lambda _k, _t: fake_client,
     )
     fake_client.aio.interactions.create = AsyncMock(
@@ -725,3 +726,60 @@ async def test_rag_abstention_categories_partial_claims_and_sse_verification_gat
     with pytest.raises(ProviderError) as mal_err:
         await gen_prov.generate(system_instruction="sys", user_prompt="hi")
     assert mal_err.value.code == "gemini_malformed_response"
+
+    # Interactions SDK exceptions (_interactions_errors.*) map identically and redact secrets.
+    import httpx
+    from google.genai import _interactions_errors as interactions_errors
+
+    dummy_req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1/interactions")
+    fake_client.aio.interactions.create = AsyncMock(
+        side_effect=interactions_errors.BadRequestError(
+            f"Error code: 400 - API key not valid ({secret})",
+            response=httpx.Response(400, request=dummy_req),
+            body=[
+                {
+                    "error": {
+                        "code": 400,
+                        "message": "API key not valid.",
+                        "reason": "API_KEY_INVALID",
+                    }
+                }
+            ],
+        )
+    )
+    with pytest.raises(ProviderError) as ix_auth:
+        await gen_prov.generate(system_instruction="sys", user_prompt="hi")
+    assert ix_auth.value.code == "gemini_invalid_credentials"
+    assert ix_auth.value.status_code == 401
+    assert secret not in ix_auth.value.message
+
+    fake_client.aio.interactions.create = AsyncMock(
+        side_effect=interactions_errors.NotFoundError(
+            "Model not found",
+            response=httpx.Response(404, request=dummy_req),
+            body={"error": {"code": "not_found", "message": "Model not found"}},
+        )
+    )
+    with pytest.raises(ProviderError) as ix_nf:
+        await gen_prov.generate(system_instruction="sys", user_prompt="hi")
+    assert ix_nf.value.code == "gemini_model_unavailable"
+
+    fake_client.aio.interactions.create = AsyncMock(
+        side_effect=interactions_errors.RateLimitError(
+            "Quota exceeded",
+            response=httpx.Response(429, request=dummy_req),
+            body={"error": {"code": "resource_exhausted"}},
+        )
+    )
+    with pytest.raises(ProviderError) as ix_rl:
+        await gen_prov.generate(system_instruction="sys", user_prompt="hi")
+    assert ix_rl.value.code == "gemini_rate_limited"
+    assert ix_rl.value.retryable is True
+
+    fake_client.aio.interactions.create = AsyncMock(
+        side_effect=interactions_errors.APITimeoutError(request=dummy_req)
+    )
+    with pytest.raises(ProviderError) as ix_to:
+        await gen_prov.generate(system_instruction="sys", user_prompt="hi")
+    assert ix_to.value.code == "gemini_generation_timeout"
+    assert ix_to.value.retryable is True

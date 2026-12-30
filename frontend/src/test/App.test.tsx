@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App";
+import { AskCodebasePanel } from "../components/AskCodebasePanel";
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -642,5 +643,151 @@ describe("RepoLens App", () => {
       expect(screen.getByLabelText("Cited source code viewer")).toBeInTheDocument();
       expect(screen.getByText("# header")).toBeInTheDocument();
     });
+  });
+
+  it("clears unverified SSE drafts on error and never renders unverified citations as clickable", async () => {
+    const repoId = "11111111-1111-1111-1111-111111111111";
+    const snapId = "22222222-2222-2222-2222-222222222222";
+    const chunkId = "44444444-4444-4444-4444-444444444444";
+
+    let callIndex = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        callIndex += 1;
+        const enc = new TextEncoder();
+        if (callIndex === 1) {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(
+                  enc.encode(
+                    `event: retrieval\ndata: ${JSON.stringify({
+                      repository_id: repoId,
+                      snapshot_id: snapId,
+                      commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+                      mode: "hybrid",
+                      retrieval_ms: 5.0,
+                      chunks: [
+                        {
+                          evidence_id: "E99",
+                          chunk_id: chunkId,
+                          file_path: "src/app.py",
+                          language: "python",
+                          chunk_type: "function",
+                          qualified_name: "run",
+                          start_line: 1,
+                          end_line: 5,
+                          dense_rank: 1,
+                          dense_score: 0.9,
+                          lexical_rank: null,
+                          lexical_score: null,
+                          rrf_score: 0.016,
+                          fused_rank: 1,
+                          retrieval_sources: ["dense"],
+                          github_url: "https://github.com/o/r/blob/abc/src/app.py#L1-L5",
+                        },
+                      ],
+                    })}\n\n`,
+                  ),
+                );
+                controller.enqueue(
+                  enc.encode(`event: delta\ndata: ${JSON.stringify({ text: "Unverified draft [E99]." })}\n\n`),
+                );
+                controller.enqueue(
+                  enc.encode(
+                    `event: error\ndata: ${JSON.stringify({ code: "citation_verification_failed", message: "Citation integrity check failed." })}\n\n`,
+                  ),
+                );
+                controller.close();
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                enc.encode(`event: delta\ndata: ${JSON.stringify({ text: "Verified claim without [E99] link." })}\n\n`),
+              );
+              controller.enqueue(
+                enc.encode(
+                  `event: citations\ndata: ${JSON.stringify({
+                    citations: [],
+                    insufficient_evidence: false,
+                    grounding_status: "verified",
+                    repair_applied: false,
+                  })}\n\n`,
+                ),
+              );
+              controller.enqueue(
+                enc.encode(
+                  `event: done\ndata: ${JSON.stringify({
+                    answer: "Verified claim without [E99] link.",
+                    insufficient_evidence: false,
+                    grounding_status: "verified",
+                    repair_applied: false,
+                    model_name: "gemini-helium",
+                    usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15, reported_by_provider: true },
+                    latency_ms: { retrieval_ms: 5, generation_ms: 10, total_ms: 15 },
+                  })}\n\n`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+
+    render(
+      <AskCodebasePanel
+        repoId={repoId}
+        repoOwner="o"
+        repoName="r"
+        languages={[]}
+        files={[]}
+        symbols={[]}
+        embeddingStatus={{
+          repository_id: repoId,
+          indexing_ready: true,
+          latest_snapshot_id: snapId,
+          snapshot_id: snapId,
+          commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+          embedding_ready: true,
+          embedding_status: "ready",
+          provider_name: "gemini",
+          model_name: "gemini-embedding-001",
+          dimensions: 1536,
+          config_version: "emb-v1",
+          total_chunks: 1,
+          embedded_chunks: 1,
+          last_error_code: null,
+          last_error_message: null,
+          ready_at: "2026-12-30T00:00:00Z",
+          latest_job: null,
+        }}
+      />,
+    );
+
+    const input = screen.getByLabelText(/Ask a Question About/i);
+    fireEvent.change(input, { target: { value: "Question 1?" } });
+    fireEvent.click(screen.getByRole("button", { name: /Ask Codebase/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Citation integrity check failed/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Unverified draft/i)).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "Question 2?" } });
+    fireEvent.click(screen.getByRole("button", { name: /Ask Codebase/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Verified claim without/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "[E99]" })).not.toBeInTheDocument();
   });
 });
