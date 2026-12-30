@@ -139,6 +139,9 @@ export function AskCodebasePanel({
             setAnswerText(payload.answer);
           },
           onError: (errPayload) => {
+            setAnswerText("");
+            setCitationInfo(null);
+            setDoneInfo(null);
             setError(`${errPayload.message} (${errPayload.code})`);
           },
         },
@@ -146,8 +149,13 @@ export function AskCodebasePanel({
       );
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
+        setAnswerText("");
+        setCitationInfo(null);
         return;
       }
+      setAnswerText("");
+      setCitationInfo(null);
+      setDoneInfo(null);
       setError(err instanceof Error ? err.message : "Failed to answer question.");
     } finally {
       if (abortRef.current === controller) {
@@ -309,7 +317,7 @@ export function AskCodebasePanel({
               {streaming && (
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>Streaming grounded answer…</span>
+                  <span>Retrieving & verifying grounded answer…</span>
                 </span>
               )}
               {displayedStatus && <StatusBadge status={displayedStatus} />}

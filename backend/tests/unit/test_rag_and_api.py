@@ -555,3 +555,173 @@ async def test_phase3_api_endpoints_and_sse_stream_contracts(
         ]
         done_payload = json.loads(done_lines[-1])
         assert done_payload["grounding_status"] == "verified"
+
+
+@pytest.mark.asyncio
+async def test_rag_abstention_categories_partial_claims_and_sse_verification_gate() -> None:
+    from google.genai import errors as genai_errors
+
+    from repolens_api.rag.generator import GeminiGenerationProvider, build_generation_provider
+
+    repo_id = uuid.uuid4()
+    snap_id = uuid.uuid4()
+    sha = "3333333333333333333333333333333333333333"
+    chunk = _make_chunk(
+        repo_id=repo_id,
+        snap_id=snap_id,
+        file_path="auth.go",
+        source_text=(
+            "func BasicAuth(accounts Accounts) HandlerFunc {\n"
+            '\treturn BasicAuthForRealm(accounts, "")\n}\n'
+        ),
+    )
+
+    mock_retriever = MagicMock()
+    mock_retriever.retrieve = AsyncMock(
+        return_value=RetrievalResult(
+            repository_id=repo_id,
+            snapshot_id=snap_id,
+            commit_sha=sha,
+            mode="hybrid",
+            vector_search_mode="hnsw",
+            rrf_k=60,
+            model_name="gemini-embedding-001",
+            dimensions=1536,
+            config_version="emb-v1",
+            chunks=[chunk],
+            query_embedding_ms=1.0,
+            dense_db_ms=1.0,
+            lexical_db_ms=1.0,
+            fusion_ms=0.2,
+            total_ms=3.2,
+            dense_candidate_count=1,
+            lexical_candidate_count=1,
+        )
+    )
+    settings = Settings(_env_file=None, embedding_provider="deterministic_test")
+    mock_gen = MagicMock(spec=GenerationProvider)
+    mock_gen.model_name = "gemini-helium"
+    mock_gen.generate = AsyncMock()
+    rag = RagService(settings=settings, retriever=mock_retriever, generator=mock_gen)
+
+    unanswerable_prompts = [
+        "How does Gin store distributed rate-limit counters in PostgreSQL pgvector tables?",
+        "How does Engine.ExecuteGraphQLSubscription multiplex WebSockets?",
+        "How does src/billing/stripe_webhook.py sign Stripe payloads?",
+        "How does it work?",
+    ]
+    for prompt in unanswerable_prompts:
+        res = await rag.ask(
+            repository_id=repo_id,
+            owner="gin-gonic",
+            name="gin",
+            canonical_url="https://github.com/gin-gonic/gin",
+            snapshot_id=snap_id,
+            commit_sha=sha,
+            question=prompt,
+        )
+        assert res.insufficient_evidence is True
+        assert res.grounding_status == "insufficient_evidence"
+        assert res.citations == ()
+    mock_gen.generate.assert_not_awaited()
+
+    # Partial citation hallucination check: one cited sentence + one uncited factual sentence.
+    ctx = build_grounded_context([chunk], owner="gin-gonic", name="gin", commit_sha=sha)
+    partial = validate_citations(
+        (
+            "BasicAuth calls BasicAuthForRealm [E1]. "
+            "It also persists rate limits in PostgreSQL pgvector."
+        ),
+        context=ctx,
+        repository_id=repo_id,
+        snapshot_id=snap_id,
+        commit_sha=sha,
+    )
+    assert partial.is_valid is False
+    assert partial.needs_repair is True
+    assert partial.ungrounded_claim_count == 1
+
+    # SSE pipeline must never emit rejected draft text in `delta` events.
+    bad_stream_gen = _ScriptedGenerator(
+        ["Hallucinated secret claim [E99].", "Still missing valid citations."]
+    )
+    rag_sse = RagService(settings=settings, retriever=mock_retriever, generator=bad_stream_gen)
+    sse_events = [
+        ev
+        async for ev in rag_sse.ask_stream(
+            repository_id=repo_id,
+            owner="gin-gonic",
+            name="gin",
+            canonical_url="https://github.com/gin-gonic/gin",
+            snapshot_id=snap_id,
+            commit_sha=sha,
+            question="How does BasicAuth work in auth.go?",
+        )
+    ]
+    streamed_deltas = "".join(ev.payload["text"] for ev in sse_events if ev.event_type == "delta")
+    assert "Hallucinated secret claim" not in streamed_deltas
+    assert "INSUFFICIENT_EVIDENCE:" in streamed_deltas
+    done_ev = [ev for ev in sse_events if ev.event_type == "done"][-1]
+    assert done_ev.payload["insufficient_evidence"] is True
+
+    # Production builder must fail closed without an API key (no silent fallback).
+    from repolens_api.core.exceptions import ProviderError
+
+    with pytest.raises(ProviderError, match="GEMINI_API_KEY"):
+        build_generation_provider(
+            Settings(_env_file=None, embedding_provider="gemini", gemini_api_key=None)
+        )
+
+    # Error handling for invalid creds, rate limit, unavailable model, timeout, malformed text.
+    secret = "AIzaSyGenSecretKey987654"
+    fake_client = MagicMock()
+    gen_prov = GeminiGenerationProvider(
+        api_key=secret,
+        model_name="gemini-helium",
+        client_factory=lambda _k, _t: fake_client,
+    )
+    fake_client.aio.interactions.create = AsyncMock(
+        side_effect=genai_errors.APIError(
+            code=403,
+            response_json={
+                "error": {"message": f"Invalid {secret}", "status": "PERMISSION_DENIED"}
+            },
+        )
+    )
+    with pytest.raises(ProviderError) as auth_err:
+        await gen_prov.generate(system_instruction="sys", user_prompt="hi")
+    assert auth_err.value.code == "gemini_invalid_credentials"
+    assert secret not in auth_err.value.message
+
+    fake_client.aio.interactions.create = AsyncMock(
+        side_effect=genai_errors.APIError(
+            code=404,
+            response_json={"error": {"message": "Unknown model", "status": "NOT_FOUND"}},
+        )
+    )
+    with pytest.raises(ProviderError) as nf_err:
+        await gen_prov.generate(system_instruction="sys", user_prompt="hi")
+    assert nf_err.value.code == "gemini_model_unavailable"
+
+    fake_client.aio.interactions.create = AsyncMock(
+        side_effect=genai_errors.APIError(
+            code=429,
+            response_json={"error": {"message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED"}},
+        )
+    )
+    with pytest.raises(ProviderError) as rl_err:
+        await gen_prov.generate(system_instruction="sys", user_prompt="hi")
+    assert rl_err.value.code == "gemini_rate_limited"
+    assert rl_err.value.retryable is True
+
+    fake_client.aio.interactions.create = AsyncMock(side_effect=TimeoutError("timed out"))
+    with pytest.raises(ProviderError) as to_err:
+        await gen_prov.generate(system_instruction="sys", user_prompt="hi")
+    assert to_err.value.code == "gemini_generation_timeout"
+
+    fake_client.aio.interactions.create = AsyncMock(
+        return_value=SimpleNamespace(output_text="   ", outputs=[], usage=None)
+    )
+    with pytest.raises(ProviderError) as mal_err:
+        await gen_prov.generate(system_instruction="sys", user_prompt="hi")
+    assert mal_err.value.code == "gemini_malformed_response"

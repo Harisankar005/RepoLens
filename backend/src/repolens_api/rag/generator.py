@@ -139,10 +139,30 @@ class GeminiGenerationProvider:
         if isinstance(exc, genai_errors.APIError):
             code_int = getattr(exc, "code", None)
             status_str = str(getattr(exc, "status", "") or "").upper()
+            sanitized = sanitize_error_message(str(exc), secrets=(self._api_key,))
+            is_auth_err = (
+                code_int in {401, 403}
+                or "UNAUTHENTICATED" in status_str
+                or "PERMISSION_DENIED" in status_str
+                or "API_KEY_INVALID" in str(exc).upper()
+            )
+            if is_auth_err:
+                return ProviderError(
+                    f"Gemini generation authentication failed: {sanitized[:300]}",
+                    code="gemini_invalid_credentials",
+                    status_code=401,
+                    retryable=False,
+                )
+            if code_int == 404 or "NOT_FOUND" in status_str:
+                return ProviderError(
+                    f"Gemini generation model '{self._model_name}' unavailable: {sanitized[:300]}",
+                    code="gemini_model_unavailable",
+                    status_code=502,
+                    retryable=False,
+                )
             retryable = code_int in {408, 429, 500, 502, 503, 504} or (
                 "RESOURCE_EXHAUSTED" in status_str
             )
-            sanitized = sanitize_error_message(str(exc), secrets=(self._api_key,))
             return ProviderError(
                 f"Gemini generation API error ({code_int or status_str or 'error'}): "
                 f"{sanitized[:300]}",
@@ -191,8 +211,16 @@ class GeminiGenerationProvider:
                         text_parts.append(str(item.text))
 
         usage = _extract_interaction_usage(getattr(interaction, "usage", None))
+        combined_text = "".join(text_parts)
+        if not combined_text.strip():
+            raise ProviderError(
+                "Gemini generation returned an empty or malformed response.",
+                code="gemini_malformed_response",
+                status_code=502,
+                retryable=False,
+            )
         return GenerationResult(
-            text="".join(text_parts),
+            text=combined_text,
             model_name=self._model_name,
             usage=usage,
         )
@@ -224,6 +252,7 @@ class GeminiGenerationProvider:
             total_tokens=0,
             reported_by_provider=False,
         )
+        emitted_text = False
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 async for event in stream_obj:  # type: ignore[union-attr]
@@ -233,6 +262,7 @@ class GeminiGenerationProvider:
                         if getattr(delta, "type", None) == "text":
                             chunk_txt = getattr(delta, "text", None)
                             if chunk_txt:
+                                emitted_text = True
                                 yield GenerationStreamChunk(delta_text=str(chunk_txt))
                     elif etype == "interaction.completed":
                         interaction_obj = getattr(event, "interaction", None)
@@ -254,6 +284,13 @@ class GeminiGenerationProvider:
         except Exception as exc:
             raise self._map_error(exc) from exc
 
+        if not emitted_text:
+            raise ProviderError(
+                "Gemini generation stream ended without producing any text.",
+                code="gemini_malformed_response",
+                status_code=502,
+                retryable=False,
+            )
         yield GenerationStreamChunk(completed_usage=final_usage, is_complete=True)
 
 
@@ -284,7 +321,6 @@ class DeterministicTestGenerationProvider:
         blocks = _EVIDENCE_BLOCK_RE.findall(user_prompt)
         q_match = _QUESTION_SECTION_RE.search(user_prompt)
         question = q_match.group(1).strip() if q_match else ""
-        q_lower = question.lower()
 
         if not blocks:
             return (
@@ -292,53 +328,58 @@ class DeterministicTestGenerationProvider:
                 "for the pinned snapshot."
             )
 
-        # Check lexical overlap so unrelated questions abstain cleanly in offline tests.
+        repo_line_match = re.search(r"^Repository:\s*([^\s(]+)", user_prompt, re.MULTILINE)
+        repo_slug = repo_line_match.group(1).lower() if repo_line_match else ""
+        repo_parts = {p for p in re.split(r"[^a-z0-9]+", repo_slug) if p}
+
+        from repolens_api.indexing.lexical import split_code_identifier
+        from repolens_api.rag.sufficiency import _GENERIC_QUERY_WORDS
+        from repolens_api.retrieval.lexical import normalize_code_query
+
+        norm = normalize_code_query(question)
         q_tokens = {
             tok
-            for tok in re.findall(r"[a-z0-9_]+", q_lower)
-            if len(tok) >= 4
-            and tok
-            not in {
-                "what",
-                "where",
-                "when",
-                "which",
-                "does",
-                "this",
-                "that",
-                "with",
-                "from",
-                "about",
-                "repo",
-                "repository",
-                "code",
-                "work",
-                "works",
-                "implemented",
-                "function",
-                "method",
-                "class",
-            }
+            for tok in norm.meaningful_tokens
+            if len(tok) >= 3 and tok not in repo_parts and tok not in _GENERIC_QUERY_WORDS
         }
-        all_evidence_lower = " ".join(
-            f"{path} {symbol} {body}".lower()
-            for _eid, path, _lines, _lang, symbol, _sha, body in blocks
-        )
-        if q_tokens and not any(tok in all_evidence_lower for tok in q_tokens):
+        if not q_tokens:
+            q_tokens = {tok for tok in norm.meaningful_tokens if len(tok) >= 3}
+
+        scored_blocks: list[tuple[int, int, tuple[str, str, str, str, str, str, str]]] = []
+        for idx, blk in enumerate(blocks):
+            _eid, path, _lines, _lang, symbol, _sha, body = blk
+            corpus_lower = f"{path} {symbol} {body}".lower()
+            corpus_tokens = set(split_code_identifier(corpus_lower))
+            overlap = sum(
+                1
+                for tok in q_tokens
+                if tok in corpus_tokens or (len(tok) >= 4 and tok in corpus_lower)
+            )
+            scored_blocks.append((overlap, -idx, blk))
+
+        scored_blocks.sort(reverse=True)
+        best_overlap, _, primary = scored_blocks[0]
+        if q_tokens and best_overlap == 0:
             return (
                 "INSUFFICIENT_EVIDENCE: The retrieved repository excerpts do not contain "
                 "evidence addressing the asked topic."
             )
 
-        eid, path, lines, _lang, symbol, _sha, body = blocks[0]
+        eid, path, lines, _lang, symbol, _sha, body = primary
         first_line = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
         snippet = first_line[:120]
-        if len(blocks) > 1:
-            eid2, path2, lines2, _l2, sym2, _s2, _b2 = blocks[1]
-            return (
-                f"Based on `{path}` ({lines}, symbol `{symbol}`), `{snippet}` [{eid}]. "
-                f"Related implementation appears in `{path2}` ({lines2}, `{sym2}`) [{eid2}]."
-            )
+
+        # Only add a second supporting citation when it contributes additional relevant coverage.
+        if len(scored_blocks) > 1:
+            sec_overlap, _, secondary = scored_blocks[1]
+            if sec_overlap >= 2 or (q_tokens and sec_overlap >= 1 and best_overlap < len(q_tokens)):
+                eid2, path2, lines2, _l2, sym2, _s2, _b2 = secondary
+                if eid2 != eid:
+                    return (
+                        f"Based on `{path}` ({lines}, symbol `{symbol}`), `{snippet}` [{eid}]. "
+                        f"Related implementation appears in `{path2}` ({lines2}, `{sym2}`) "
+                        f"[{eid2}]."
+                    )
         return f"Based on `{path}` ({lines}, symbol `{symbol}`), `{snippet}` [{eid}]."
 
     async def generate(

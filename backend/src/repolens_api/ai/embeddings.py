@@ -383,8 +383,30 @@ class GeminiEmbeddingProvider:
             except genai_errors.APIError as exc:
                 code_int = getattr(exc, "code", None)
                 status_str = str(getattr(exc, "status", "") or "").upper()
-                retryable = _is_retryable_status(code_int) or "RESOURCE_EXHAUSTED" in status_str
                 sanitized = sanitize_error_message(str(exc), secrets=(self._api_key,))
+                is_auth_err = (
+                    code_int in {401, 403}
+                    or "UNAUTHENTICATED" in status_str
+                    or "PERMISSION_DENIED" in status_str
+                    or "API_KEY_INVALID" in str(exc).upper()
+                )
+                is_not_found = code_int == 404 or "NOT_FOUND" in status_str
+                if is_auth_err:
+                    raise ProviderError(
+                        f"Gemini embedding authentication failed: {sanitized[:300]}",
+                        code="gemini_invalid_credentials",
+                        status_code=401,
+                        retryable=False,
+                    ) from exc
+                if is_not_found:
+                    raise ProviderError(
+                        f"Gemini embedding model '{self._model_name}' unavailable: "
+                        f"{sanitized[:300]}",
+                        code="gemini_model_unavailable",
+                        status_code=502,
+                        retryable=False,
+                    ) from exc
+                retryable = _is_retryable_status(code_int) or "RESOURCE_EXHAUSTED" in status_str
                 http_status = 429 if code_int == 429 else 502
                 last_error = ProviderError(
                     f"Gemini embedding API error ({code_int or status_str or 'error'}): "
@@ -398,6 +420,8 @@ class GeminiEmbeddingProvider:
                 retry_after = _extract_retry_after_seconds(exc)
                 delay = retry_after if retry_after is not None else self._compute_backoff(attempt)
                 await asyncio.sleep(delay)
+            except ProviderError:
+                raise
             except Exception as exc:
                 sanitized = sanitize_error_message(str(exc), secrets=(self._api_key,))
                 last_error = ProviderError(

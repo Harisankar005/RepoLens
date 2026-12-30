@@ -22,6 +22,7 @@ from repolens_api.rag.prompts import (
     build_citation_repair_prompt,
     build_rag_user_prompt,
 )
+from repolens_api.rag.sufficiency import assess_evidence_sufficiency
 from repolens_api.retrieval.fusion import GroundedContext, build_grounded_context
 from repolens_api.retrieval.models import RetrievalFilters, RetrievalMode, RetrievalResult
 from repolens_api.retrieval.service import HybridRetriever
@@ -313,6 +314,37 @@ class RagService:
                 total_ms=total_ms,
             )
 
+        sufficiency = assess_evidence_sufficiency(
+            question=cleaned_question,
+            owner=owner,
+            name=name,
+            chunks=[item.chunk for item in context.items],
+        )
+        if not sufficiency.sufficient:
+            total_ms = round((time.perf_counter() - total_started) * 1000.0, 2)
+            return RagAnswerResult(
+                repository_id=repository_id,
+                snapshot_id=snapshot_id,
+                commit_sha=commit_sha,
+                question=cleaned_question,
+                answer=f"INSUFFICIENT_EVIDENCE: {sufficiency.explanation}",
+                insufficient_evidence=True,
+                grounding_status="insufficient_evidence",
+                repair_applied=False,
+                citations=(),
+                retrieval=retrieval,
+                context=context,
+                model_name=self._generator.model_name,
+                usage=GenerationUsage(
+                    input_tokens=0,
+                    output_tokens=0,
+                    total_tokens=0,
+                    reported_by_provider=False,
+                ),
+                generation_ms=0.0,
+                total_ms=total_ms,
+            )
+
         user_prompt = build_rag_user_prompt(
             question=cleaned_question,
             owner=owner,
@@ -472,6 +504,48 @@ class RagService:
             )
             return
 
+        sufficiency = assess_evidence_sufficiency(
+            question=cleaned_question,
+            owner=owner,
+            name=name,
+            chunks=[item.chunk for item in context.items],
+        )
+        if not sufficiency.sufficient:
+            msg = f"INSUFFICIENT_EVIDENCE: {sufficiency.explanation}"
+            yield RagStreamEvent(event_type="delta", payload={"text": msg})
+            yield RagStreamEvent(
+                event_type="citations",
+                payload={
+                    "citations": [],
+                    "insufficient_evidence": True,
+                    "grounding_status": "insufficient_evidence",
+                    "repair_applied": False,
+                },
+            )
+            total_ms = round((time.perf_counter() - total_started) * 1000.0, 2)
+            yield RagStreamEvent(
+                event_type="done",
+                payload={
+                    "answer": msg,
+                    "insufficient_evidence": True,
+                    "grounding_status": "insufficient_evidence",
+                    "repair_applied": False,
+                    "model_name": self._generator.model_name,
+                    "usage": {
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "total_tokens": 0,
+                        "reported_by_provider": False,
+                    },
+                    "latency_ms": {
+                        "retrieval_ms": retrieval.total_ms,
+                        "generation_ms": 0.0,
+                        "total_ms": total_ms,
+                    },
+                },
+            )
+            return
+
         user_prompt = build_rag_user_prompt(
             question=cleaned_question,
             owner=owner,
@@ -491,13 +565,14 @@ class RagService:
             reported_by_provider=False,
         )
 
+        # Buffer unverified model deltas on the server so ungrounded or rejected draft text
+        # is never streamed to clients as verified answer content.
         async for chunk in self._generator.stream(
             system_instruction=SYSTEM_INSTRUCTION,
             user_prompt=user_prompt,
         ):
             if chunk.delta_text:
                 raw_parts.append(chunk.delta_text)
-                yield RagStreamEvent(event_type="delta", payload={"text": chunk.delta_text})
             if chunk.is_complete and chunk.completed_usage is not None:
                 stream_usage = chunk.completed_usage
 
@@ -523,6 +598,13 @@ class RagService:
         )
         generation_ms = round((time.perf_counter() - gen_started) * 1000.0, 2)
         total_ms = round((time.perf_counter() - total_started) * 1000.0, 2)
+
+        # Stream ONLY server-verified output deltas in token-like slices.
+        words = verified_answer.split(" ")
+        for idx in range(0, len(words), 6):
+            segment = " ".join(words[idx : idx + 6])
+            suffix = " " if idx + 6 < len(words) else ""
+            yield RagStreamEvent(event_type="delta", payload={"text": f"{segment}{suffix}"})
 
         yield RagStreamEvent(
             event_type="citations",

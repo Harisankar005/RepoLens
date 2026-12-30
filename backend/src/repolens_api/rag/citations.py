@@ -1,4 +1,4 @@
-"""Server-side citation parsing, provenance validation, and repair verification."""
+"""Server-side citation parsing, provenance validation, and claim-support checks."""
 
 from __future__ import annotations
 
@@ -12,6 +12,9 @@ from repolens_api.retrieval.fusion import EvidenceItem, GroundedContext
 _CITATION_GROUP_RE = re.compile(r"\[(E\d+(?:\s*,\s*E\d+)*)\]")
 _SINGLE_EID_RE = re.compile(r"E\d+")
 _INSUFFICIENT_PREFIX_RE = re.compile(r"^\s*INSUFFICIENT_EVIDENCE\s*:", re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9`\[])")
+_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 GroundingStatus = Literal["verified", "repaired_verified", "insufficient_evidence"]
 
@@ -36,7 +39,7 @@ class VerifiedCitation:
 
 @dataclass(frozen=True, slots=True)
 class CitationValidationResult:
-    """Outcome of server-side verification against retrieved evidence metadata."""
+    """Outcome of server-side provenance and claim-level verification."""
 
     cleaned_answer: str
     citations: tuple[VerifiedCitation, ...]
@@ -45,6 +48,9 @@ class CitationValidationResult:
     explicit_abstention: bool
     needs_repair: bool
     is_valid: bool
+    structural_valid: bool = True
+    ungrounded_claim_count: int = 0
+    claim_support_ratio: float = 1.0
 
 
 def extract_evidence_ids(text: str) -> list[str]:
@@ -108,6 +114,40 @@ def _verify_evidence_item(
     )
 
 
+def _assess_claim_citations(
+    answer_text: str,
+    *,
+    valid_id_set: set[str],
+) -> tuple[int, int, float]:
+    """Count total substantive claims and claims lacking any valid inline [E#] citation."""
+    prose = _CODE_FENCE_RE.sub("", answer_text)
+    total_claims = 0
+    ungrounded = 0
+
+    for raw_line in prose.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # Strip leading markdown bullet markers before segmenting sentences.
+        stripped = re.sub(r"^([-*+]|\d+\.)\s+", "", stripped)
+        for seg in _SENTENCE_SPLIT_RE.split(stripped):
+            seg_clean = seg.strip()
+            if not seg_clean or seg_clean.endswith(":"):
+                continue
+            words = _WORD_RE.findall(seg_clean)
+            if len(seg_clean) < 24 and len(words) < 4:
+                continue
+            total_claims += 1
+            eids = extract_evidence_ids(seg_clean)
+            if not any(eid in valid_id_set for eid in eids):
+                ungrounded += 1
+
+    if total_claims == 0:
+        return 0, 0, 1.0 if valid_id_set else 0.0
+    ratio = round((total_claims - ungrounded) / total_claims, 4)
+    return total_claims, ungrounded, ratio
+
+
 def validate_citations(
     raw_answer: str,
     *,
@@ -116,7 +156,7 @@ def validate_citations(
     snapshot_id: uuid.UUID,
     commit_sha: str,
 ) -> CitationValidationResult:
-    """Validate every returned citation against retrieved chunk identity and snapshot metadata."""
+    """Validate provenance and sentence-level citation coverage against retrieved evidence."""
     answer_text = raw_answer.strip()
     explicit_abstention = bool(_INSUFFICIENT_PREFIX_RE.match(answer_text))
     cited_ids = extract_evidence_ids(answer_text)
@@ -144,31 +184,44 @@ def validate_citations(
 
     if explicit_abstention:
         cleaned = strip_invalid_citations(answer_text, valid_id_set)
-        needs_repair = False
-        is_valid = len(invalid_ids) == 0
+        structural_valid = len(invalid_ids) == 0
         return CitationValidationResult(
             cleaned_answer=cleaned,
             citations=tuple(valid_citations),
             cited_evidence_ids=tuple(cited_ids),
             invalid_evidence_ids=tuple(invalid_ids),
             explicit_abstention=True,
-            needs_repair=needs_repair,
-            is_valid=is_valid,
+            needs_repair=False,
+            is_valid=structural_valid,
+            structural_valid=structural_valid,
+            ungrounded_claim_count=0,
+            claim_support_ratio=1.0,
         )
 
-    # Non-abstention answers MUST have zero invalid citations and at least one verified citation.
+    cleaned_for_claims = (
+        strip_invalid_citations(answer_text, valid_id_set) if invalid_ids else answer_text
+    )
+    _total_claims, ungrounded_claims, support_ratio = _assess_claim_citations(
+        cleaned_for_claims,
+        valid_id_set=valid_id_set,
+    )
+
     has_invalid = len(invalid_ids) > 0
     missing_citations = len(valid_citations) == 0
-    needs_repair = has_invalid or missing_citations
+    has_ungrounded_claims = ungrounded_claims > 0
+    structural_valid = (not has_invalid) and (not missing_citations)
+    needs_repair = has_invalid or missing_citations or has_ungrounded_claims
     is_valid = not needs_repair
-    cleaned = strip_invalid_citations(answer_text, valid_id_set) if has_invalid else answer_text
 
     return CitationValidationResult(
-        cleaned_answer=cleaned,
+        cleaned_answer=cleaned_for_claims,
         citations=tuple(valid_citations),
         cited_evidence_ids=tuple(cited_ids),
         invalid_evidence_ids=tuple(invalid_ids),
         explicit_abstention=False,
         needs_repair=needs_repair,
         is_valid=is_valid,
+        structural_valid=structural_valid,
+        ungrounded_claim_count=ungrounded_claims,
+        claim_support_ratio=support_ratio,
     )

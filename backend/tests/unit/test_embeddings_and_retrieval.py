@@ -255,6 +255,47 @@ async def test_gemini_embedding_provider_rejects_dimension_mismatch_and_timeout(
         await provider.embed_query("check")
 
 
+@pytest.mark.asyncio
+async def test_gemini_embedding_provider_rejects_auth_unavailable_model_and_malformed() -> None:
+    secret = "AIzaSyVerySecretCredential123456"
+    fake_client = MagicMock()
+    provider = GeminiEmbeddingProvider(
+        api_key=secret,
+        model_name="gemini-embedding-001",
+        dimensions=128,
+        max_retries=2,
+        client_factory=lambda _k, _t: fake_client,
+    )
+
+    auth_err = genai_errors.APIError(
+        code=401,
+        response_json={
+            "error": {"message": f"API key {secret} invalid", "status": "UNAUTHENTICATED"}
+        },
+    )
+    fake_client.aio.models.embed_content = AsyncMock(side_effect=auth_err)
+    with pytest.raises(ProviderError) as auth_exc:
+        await provider.embed_query("hello")
+    assert auth_exc.value.code == "gemini_invalid_credentials"
+    assert auth_exc.value.retryable is False
+    assert secret not in auth_exc.value.message
+
+    not_found_err = genai_errors.APIError(
+        code=404,
+        response_json={"error": {"message": "Model not found", "status": "NOT_FOUND"}},
+    )
+    fake_client.aio.models.embed_content = AsyncMock(side_effect=not_found_err)
+    with pytest.raises(ProviderError) as nf_exc:
+        await provider.embed_query("hello")
+    assert nf_exc.value.code == "gemini_model_unavailable"
+    assert nf_exc.value.retryable is False
+
+    malformed = SimpleNamespace(embeddings=[SimpleNamespace(values=None)], usage_metadata=None)
+    fake_client.aio.models.embed_content = AsyncMock(return_value=malformed)
+    with pytest.raises(ProviderError, match="omitted embedding values"):
+        await provider.embed_query("hello")
+
+
 def test_lexical_query_normalization_handles_camel_snake_qualified_and_paths() -> None:
     q1 = normalize_code_query("How does publish_snapshot_atomically handle IndexEngine.run?")
     assert "publish_snapshot_atomically" in q1.exact_identifiers
