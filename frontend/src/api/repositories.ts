@@ -13,6 +13,8 @@ export interface SnapshotSummary {
   failed_file_count: number;
   chunk_count: number;
   symbol_count: number;
+  graph_node_count?: number;
+  graph_edge_count?: number;
   total_source_bytes: number;
   clone_duration_ms: number | null;
   parse_duration_ms: number | null;

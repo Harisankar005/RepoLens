@@ -425,7 +425,7 @@ async def ask_repository(
         db=db,
         embedding_provider=emb_provider,
     )
-    rag = RagService(settings=settings, retriever=retriever, generator=generator)
+    rag = RagService(settings=settings, retriever=retriever, generator=generator, db=db)
     filters = RetrievalFilters(
         language=payload.language,
         path_prefix=payload.path_prefix,
@@ -468,6 +468,7 @@ async def ask_repository(
         retrieval_ms=ans.retrieval.total_ms,
         generation_ms=ans.generation_ms,
         total_ms=ans.total_ms,
+        graph_context_edges_count=ans.graph_context_edges_count,
     )
 
 
@@ -501,7 +502,7 @@ async def ask_repository_stream(
         db=db,
         embedding_provider=emb_provider,
     )
-    rag = RagService(settings=settings, retriever=retriever, generator=generator)
+    rag = RagService(settings=settings, retriever=retriever, generator=generator, db=db)
     filters = RetrievalFilters(
         language=payload.language,
         path_prefix=payload.path_prefix,

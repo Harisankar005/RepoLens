@@ -17,7 +17,7 @@ export function Header() {
           <div>
             <span className="text-lg font-semibold tracking-tight">RepoLens</span>
             <p className="text-secondary text-xs">
-              AI Codebase Intelligence Engine · Phase 3 Hybrid Retrieval &amp; RAG
+              AI Codebase Intelligence Engine · Phase 4 Dependency Graph &amp; RAG
             </p>
           </div>
         </div>

@@ -32,7 +32,7 @@ class SchemaDiagnostics(BaseModel):
     """PostgreSQL Alembic schema diagnostic summary."""
 
     alembic_revision: str | None = None
-    expected_revision: str = "0003_phase3_embeddings_search"
+    expected_revision: str = "0004_phase4_dependency_graph"
     migrated: bool = False
 
 
@@ -92,8 +92,8 @@ async def get_system_info(
             )
             schema_diag = SchemaDiagnostics(
                 alembic_revision=rev,
-                expected_revision="0003_phase3_embeddings_search",
-                migrated=(rev == "0003_phase3_embeddings_search"),
+                expected_revision="0004_phase4_dependency_graph",
+                migrated=(rev == "0004_phase4_dependency_graph"),
             )
         except (SQLAlchemyError, TimeoutError, OSError):
             pass
@@ -168,8 +168,11 @@ async def get_system_info(
                 id="dependency-graph",
                 name="Dependency Graph Extraction & Explorer",
                 target_phase="Phase 4",
-                status="planned",
-                summary="Static import and symbol-reference graphs rendered interactively.",
+                status="implemented",
+                summary=(
+                    "Tree-sitter import, call, inheritance, and interface graphs with "
+                    "Tarjan SCC cycles, blast-radius impact analysis, and interactive UI."
+                ),
             ),
             PhaseCapability(
                 id="incremental-sync",

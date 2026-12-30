@@ -21,7 +21,7 @@ async def test_health_endpoint_returns_ok_and_request_id(client: AsyncClient) ->
     body = response.json()
     assert body["status"] == "ok"
     assert body["service"] == "RepoLens"
-    assert body["phase"] == "phase-3-hybrid-retrieval-rag"
+    assert body["phase"] == "phase-4-dependency-graph"
     assert "timestamp" in body
 
 

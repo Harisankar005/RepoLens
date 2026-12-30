@@ -5,6 +5,7 @@ import {
   Cpu,
   ExternalLink,
   FileCode2,
+  GitFork,
   Layers,
   Loader2,
   MessageSquareText,
@@ -27,6 +28,7 @@ import {
 } from "../api/retrieval";
 import { AskCodebasePanel } from "./AskCodebasePanel";
 import { CodeSearchPanel } from "./CodeSearchPanel";
+import { DependencyGraphPanel } from "./DependencyGraphPanel";
 import { StatusBadge } from "./StatusBadge";
 
 interface RepositoryDetailPanelProps {
@@ -46,12 +48,15 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
   const headingId = useId();
   const filesTabId = useId();
   const symbolsTabId = useId();
+  const graphTabId = useId();
   const searchTabId = useId();
   const askTabId = useId();
 
   const [detail, setDetail] = useState<RepositoryDetailResponse | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"files" | "symbols" | "search" | "ask">("files");
+  const [activeTab, setActiveTab] = useState<"files" | "symbols" | "graph" | "search" | "ask">(
+    "files",
+  );
 
   // Embedding status state
   const [embeddingStatus, setEmbeddingStatus] = useState<EmbeddingStatusResponse | null>(null);
@@ -492,7 +497,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 onClick={() => setActiveTab("symbols")}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowLeft") setActiveTab("files");
-                  if (e.key === "ArrowRight") setActiveTab("search");
+                  if (e.key === "ArrowRight") setActiveTab("graph");
                 }}
                 className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
@@ -501,12 +506,27 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
               </button>
               <button
                 type="button"
+                id={graphTabId}
+                role="tab"
+                aria-selected={activeTab === "graph"}
+                onClick={() => setActiveTab("graph")}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") setActiveTab("symbols");
+                  if (e.key === "ArrowRight") setActiveTab("search");
+                }}
+                className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
+              >
+                <GitFork className="h-4 w-4" aria-hidden="true" />
+                <span>Dependency Graph</span>
+              </button>
+              <button
+                type="button"
                 id={searchTabId}
                 role="tab"
                 aria-selected={activeTab === "search"}
                 onClick={() => setActiveTab("search")}
                 onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft") setActiveTab("symbols");
+                  if (e.key === "ArrowLeft") setActiveTab("graph");
                   if (e.key === "ArrowRight") setActiveTab("ask");
                 }}
                 className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
@@ -790,6 +810,18 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Dependency Graph Explorer Tab Panel */}
+            <div role="tabpanel" aria-labelledby={graphTabId} hidden={activeTab !== "graph"}>
+              {activeTab === "graph" && (
+                <DependencyGraphPanel
+                  repoId={repoId}
+                  snapshotId={snap.id}
+                  languages={languages}
+                  refreshToken={refreshToken}
+                />
+              )}
             </div>
 
             {/* Code Search Tab Panel */}
