@@ -273,6 +273,13 @@ def test_lexical_query_normalization_handles_camel_snake_qualified_and_paths() -
     assert "getUserProfile" in q2.exact_identifiers
     assert "user" in q2.meaningful_tokens
     assert "profile" in q2.meaningful_tokens
+    assert "py" not in q2.meaningful_tokens
+    assert q2.include_tests_equally is False
+
+    q3 = normalize_code_query("Where does classic/parse.ts test safeParseAsync?")
+    assert "Where" not in q3.exact_identifiers
+    assert "ts" not in q3.meaningful_tokens
+    assert q3.include_tests_equally is True
 
 
 def test_reciprocal_rank_fusion_deduplication_and_tie_breaking() -> None:
