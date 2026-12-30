@@ -221,8 +221,8 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
         unique_suffix = uuid.uuid4().hex[:8]
         fixture = tmp_path / "dedup_repo"
         identical_body = (
-            f"# run={unique_suffix}\n"
-            "def validate_token(raw_token: str) -> bool:\n    return len(raw_token) > 10\n"
+            f"def validate_token_{unique_suffix}(raw_token: str) -> bool:\n"
+            "    return len(raw_token) > 10\n"
         )
         _init_git_repo(
             fixture,
@@ -230,8 +230,7 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
                 "src/auth_a.py": identical_body,
                 "src/auth_b.py": identical_body,
                 "src/billing_service.py": (
-                    f"# run={unique_suffix}\n"
-                    "class BillingProcessor:\n"
+                    f"class BillingProcessor_{unique_suffix}:\n"
                     "    def calculateInvoiceTotal(self, cents: int) -> int:\n"
                     "        return cents + 100\n"
                 ),
