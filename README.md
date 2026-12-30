@@ -1,8 +1,8 @@
-# RepoLens — Codebase Intelligence, Hybrid Search & Citation-Backed RAG
+# RepoLens — Codebase Intelligence, Hybrid Search, Dependency Graph & Citation-Backed RAG
 
-RepoLens is a local-first codebase intelligence platform that clones public GitHub repositories, builds Tree-sitter AST snapshots and code-aware indexes in PostgreSQL (`pgvector` + `pg_trgm`), generates versioned vector embeddings with resumable deduplication, fuses dense + lexical retrieval with Reciprocal Rank Fusion (`k=60`), and serves citation-verified answers via FastAPI, Redis Streams, Gemini APIs, and React 19.
+RepoLens is a local-first codebase intelligence platform that clones public GitHub repositories, builds Tree-sitter AST snapshots, dependency graphs, and code-aware indexes in PostgreSQL (`pgvector` + `pg_trgm`), generates versioned vector embeddings with resumable deduplication, fuses dense + lexical retrieval with Reciprocal Rank Fusion (`k=60`), and serves citation-verified answers and interactive dependency exploration via FastAPI, Redis Streams, Gemini APIs, and React 19.
 
-## Features Implemented (Phases 1–3)
+## Features Implemented (Phases 1–4)
 
 - **Repository Ingestion & AST Indexing (`v0.2.0`)**: SSRF-hardened GitHub HTTPS validation, shallow non-interactive Git clones, Tree-sitter AST symbol/chunk extraction (`Python`, `JavaScript`, `TypeScript`, `TSX`, `Go`), Redis Streams workers with attempt-token fencing, and immutable snapshots.
 - **Versioned Gemini & Deterministic Embeddings (`gemini-embedding-001`, `1536d`)**: Provider-independent interface, `google-genai` batching/concurrency/backoff+jitter, content-hash deduplication (`chunk_embeddings`), resumable fenced embedding jobs, per-job request/cost budgets, and model-compatibility validation.
@@ -10,11 +10,17 @@ RepoLens is a local-first codebase intelligence platform that clones public GitH
   - Code-aware lexical search (`tsvector`, `pg_trgm`, camelCase/snake_case splitting, exact symbol and file-path boosts).
   - `pgvector` cosine search supporting dimension-specific partial HNSW indexes (`m=16, ef_construction=64`) with `hnsw.iterative_scan` and exact-scan fallback.
   - Configurable Reciprocal Rank Fusion (`RRF_K=60`) with rank provenance (`dense_rank`, `lexical_rank`, `fused_rank`) and token-budget context packing.
+- **Dependency Graph & Code Intelligence (Phase 4)**:
+  - Static Tree-sitter extraction of `imports`, `calls`, `inherits`, and `implements` edges across Python, JavaScript, TypeScript, TSX, and Go with internal/external/unresolved classification, confidence scores, and line provenance.
+  - Deterministic PostgreSQL `graph_nodes` and `graph_edges` (`0004_phase4_dependency_graph`) published atomically inside fenced snapshot transactions.
+  - Bounded BFS neighborhood exploration, shortest paths, reverse dependents, Tarjan SCC cycle detection, top hubs, and static blast-radius impact analysis.
+  - Interactive React Graph Explorer with progressive neighborhood loading, zoom/pan, node search, language/edge filtering, impact mode, cycles view, and source/line navigation.
+  - Bounded snapshot-scoped graph context injected into RAG prompts as explicitly marked static inference while preserving Phase 3 sufficiency and citation verification gates.
 - **Citation-Backed & Streaming Q&A (SSE)**:
   - Prompt-injection-resistant evidence framing (`<untrusted_repository_evidence>`).
   - Server-side verification of every citation against chunk identity, repository, snapshot commit SHA, file path, symbol, and source line range, plus bounded 1-pass repair and `insufficient_evidence` abstention.
-  - Interactive React dashboard for embedding readiness, dense/lexical/hybrid search, streaming Q&A, clickable inline citations, line-highlighted source viewer, and immutable GitHub links.
-- **Reproducible Evaluation & Benchmarks**: 69-question multi-repo dataset (`benchmarks/eval_dataset.json`: 21 `dev` + 48 `held_out`), 30-question balanced answerability dataset (`benchmarks/answerability_eval.json`), automated offline retrieval/RAG harness (`benchmarks/run_phase3_benchmark.py`), live Gemini end-to-end suite (`benchmarks/run_live_gemini_verification.py`), and an AI-agent-performed semantic citation audit (`benchmarks/manual_citation_review.json`; not independent human verification).
+  - Interactive React dashboard for embedding readiness, dense/lexical/hybrid search, dependency graph exploration, streaming Q&A, clickable inline citations, line-highlighted source viewer, and immutable GitHub links.
+- **Reproducible Evaluation & Benchmarks**: Phase 3 retrieval/RAG benchmarks (`benchmarks/run_phase3_benchmark.py`, `benchmarks/run_live_gemini_verification.py`, AI-agent-performed semantic citation audit `benchmarks/manual_citation_review.json`) and Phase 4 synthetic + 4-repo graph benchmark (`benchmarks/run_phase4_benchmark.py`).
 
 ## Selected Models & Configuration
 
@@ -31,6 +37,7 @@ RepoLens is a local-first codebase intelligence platform that clones public GitH
 ## API Endpoints (`/api/v1`)
 
 - Indexing & Metadata: `POST /repositories`, `GET /repositories`, `GET /repositories/{id}`, `GET /repositories/{id}/files`, `GET /repositories/{id}/symbols`, `GET /jobs/{job_id}`, `POST /jobs/{job_id}/cancel`
+- Dependency Graph: `GET /repositories/{id}/graph/summary`, `GET /repositories/{id}/graph/nodes`, `GET /repositories/{id}/graph/neighborhood`, `GET /repositories/{id}/graph/dependencies`, `GET /repositories/{id}/graph/dependents`, `GET /repositories/{id}/graph/paths`, `GET /repositories/{id}/graph/impact`, `GET /repositories/{id}/graph/cycles`
 - Embeddings: `POST /repositories/{id}/embed`, `GET /repositories/{id}/embedding-status`, `GET /embedding-jobs/{job_id}`, `POST /embedding-jobs/{job_id}/cancel`
 - Search & Q&A: `POST /repositories/{id}/search`, `POST /repositories/{id}/ask`, `POST /repositories/{id}/ask/stream` (SSE: `retrieval`, `delta`, `citations`, `done`, `error`), `GET /repositories/{id}/chunks/{chunk_id}`
 - Probes: `GET /health`, `GET /ready` (fail-closed `503`), `GET /api/v1/system/info`

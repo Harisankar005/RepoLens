@@ -121,6 +121,44 @@ Executed against real Google Gemini APIs (`benchmarks/run_live_gemini_verificati
 
 ---
 
+## Measured Phase 4 Dependency Graph & Code Intelligence Results (2026-12-30)
+
+Reproducible via:
+
+```bash
+cd backend && .venv/Scripts/alembic upgrade head && cd ..
+backend/.venv/Scripts/python.exe benchmarks/run_phase4_benchmark.py \
+  --output-json benchmarks/results/phase4_graph_benchmark.json \
+  --output-csv benchmarks/results/phase4_graph_benchmark.csv
+```
+
+Measured on Windows 11 (`Python 3.12.7`, `16` CPUs, live PostgreSQL 16 `pgvector`), full output in [phase4_graph_benchmark.json](results/phase4_graph_benchmark.json):
+
+### 1. Synthetic Ground-Truth Extraction, Cycle & Impact Accuracy
+
+- **Extraction Precision / Recall (Python, TypeScript, Go, `21` annotated edges)**: `matched = 20 / 21`, **`precision = 0.8000`**, **`recall = 0.9524`**. The `5` extra predicted edges reflect valid secondary extractions (`self.boot()` -> `BaseWorker.boot`, `this.ping()` -> `BaseClient.ping`, `Storage implements typing.Protocol`, `py/base.py imports typing`, `lodash.default`); the `1` missed edge was default-import namespace member `lodash.trim` (classified under `lodash.default`).
+- **Tarjan SCC Cycle Detection**: `100%` (`expected_file_cycle_found = true`, `expected_symbol_cycle_found = true`, `1` file cycle + `1` symbol cycle detected).
+- **Static Blast-Radius Impact Accuracy**: `1.0000` (`3/3` across `py/base.py`, `ts/contracts.ts`, `go/core/core.go`).
+
+### 2. Real-Repository Graph Construction, Resolution & Traversal Latency (Pinned Commits)
+
+| Repository | Commit SHA | Nodes | Edges | Extract (ms) | Persist (ms) | Resolution Rate | Unresolved / Ambiguous | File Cycles | Depth-1 Med (ms) | Depth-2 Med (ms) | Depth-2 p95 (ms) | Depth-3 p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pallets/itsdangerous` | `672971d` | 288 | 463 | 77.93 | 387.62 | 70.84% (`197 int / 131 ext`) | 29.16% (`52 / 83`) | 0 | 6.14 | 13.72 | 14.89 | 18.83 |
+| `pallets/click` | `fb0a8e1` | 3,204 | 7,164 | 666.15 | 3,745.60 | 65.62% (`3,303 int / 1,398 ext`) | 34.38% (`1,574 / 889`) | 2 | 10.35 | 76.66 | 208.59 | 220.44 |
+| `gin-gonic/gin` | `83c3daf` | 2,752 | 9,757 | 881.89 | 3,954.69 | 64.35% (`2,031 int / 4,248 ext`) | 35.65% (`2,260 / 1,218`) | 0 | 10.65 | 110.73 | 195.82 | 191.08 |
+| `colinhacks/zod` | `43ef188` | 6,782 | 41,300 | 3,912.58 | 18,269.04 | 78.57% (`8,441 int / 24,010 ext`) | 21.43% (`8,496 / 353`) | 2 | 30.48 | 28.76 | 77.22 | 101.36 |
+
+- **PostgreSQL Storage Overhead (`graph_nodes` + `graph_edges` including indexes)**: `37.62 MB` (`graph_nodes`) + `130.42 MB` (`graph_edges`) = `168.03 MB` total across all benchmark snapshots.
+- **Single-Query Analysis Latencies**: Cycle detection `9.44 ms` (`itsdangerous`) – `383.26 ms` (`zod`); Impact analysis `6.85 ms` (`zod`) – `186.27 ms` (`click`); Shortest path `6.22 ms` (`itsdangerous`) – `217.49 ms` (`zod`).
+
+### 3. Graph-Assisted vs. Ordinary RAG (`deterministic_test`, `n = 5` dependency questions)
+
+- **Ordinary RAG**: `5/5` verified answered, median `97.12 ms` (p95 `231.17 ms`).
+- **Graph-Assisted RAG**: `5/5` verified answered, `12.0` average bounded static edges injected per query (`60` total), median `113.51 ms` (p95 `275.32 ms`, `+16.4 ms` median overhead). No live paid Gemini calls were run in Phase 4 benchmarking.
+
+---
+
 ## Phase 2 Ingestion & Chunking Baseline (`benchmarks/run_phase2_benchmark.py`)
 
 Run `python benchmarks/run_phase2_benchmark.py` for AST throughput and line-based vs Tree-sitter structural chunking comparison from Phase 2 (`v0.2.0`).
