@@ -11,7 +11,7 @@ Scenarios measured (repeated N runs for median, P95, and individual run records)
 8. cancellation_and_interrupted_update
 
 Plus:
-- Pinned real-repository commit pair (`pallets/itsdangerous` 2.1.2 -> 2.2.0) when network is enabled.
+- Pinned real-repository commit pair (`pallets/itsdangerous` 2.1.2 -> 2.2.0) when online.
 - End-to-end signed webhook-to-ready latency (webhook -> Postgres -> Redis -> index -> embed).
 - Canonical logical-equivalence verification between incremental and full rebuilds.
 - Peak process memory (`tracemalloc`) and PostgreSQL table+index storage measurements.
@@ -29,10 +29,8 @@ import hashlib
 import hmac
 import json
 import math
-import os
 import pathlib
 import platform
-import shutil
 import statistics
 import subprocess
 import sys
@@ -55,8 +53,13 @@ from sqlalchemy import select, text  # noqa: E402
 
 from repolens_api.ai.embeddings import DeterministicTestEmbeddingProvider  # noqa: E402
 from repolens_api.core.config import Settings  # noqa: E402
-from repolens_api.db.embedding_store import claim_embedding_job, create_embedding_job  # noqa: E402
+from repolens_api.db.embedding_store import (  # noqa: E402
+    claim_embedding_job,
+    create_embedding_job,
+    parse_pgvector_literal,
+)
 from repolens_api.db.models import (  # noqa: E402
+    ChunkEmbedding,
     CodeChunk,
     GraphEdge,
     GraphNode,
@@ -127,7 +130,9 @@ def _git_commit(
 ) -> str:
     if init:
         repo_dir.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True
+        )
         subprocess.run(
             ["git", "config", "user.email", "bench@repolens.local"],
             cwd=repo_dir,
@@ -155,7 +160,9 @@ def _git_commit(
         check=True,
         capture_output=True,
     )
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True
+    ).strip()
 
 
 def _build_pinned_polyglot_corpus(base_dir: pathlib.Path) -> tuple[dict[str, str], str]:
@@ -172,7 +179,7 @@ def _build_pinned_polyglot_corpus(base_dir: pathlib.Path) -> tuple[dict[str, str
         "go/core/core.go": (
             "package core\n\n"
             "type Engine struct {\n    Name string\n}\n\n"
-            "func (e *Engine) Run(input string) string {\n    return e.Name + \":\" + input\n}\n"
+            'func (e *Engine) Run(input string) string {\n    return e.Name + ":" + input\n}\n'
         ),
         "ts/shared.ts": (
             "export interface HealthMetric {\n"
@@ -201,7 +208,7 @@ def _build_pinned_polyglot_corpus(base_dir: pathlib.Path) -> tuple[dict[str, str
         )
         files[f"go/svc/handler_{i:02d}.go"] = (
             "package svc\n\n"
-            "import \"example.com/benchapp/go/core\"\n\n"
+            'import "example.com/benchapp/go/core"\n\n'
             f"func Handle{i:02d}(eng *core.Engine, payload string) string {{\n"
             "    return eng.Run(payload)\n"
             "}\n"
@@ -253,7 +260,14 @@ def _canonicalize_snapshot(session: Any, snapshot_id: uuid.UUID) -> dict[str, An
     return {
         "commit_sha": snap.commit_sha,
         "files": [
-            (f.path, f.language, f.size_bytes, f.content_sha256, f.line_count, f.parse_status)
+            (
+                f.path,
+                f.language,
+                f.size_bytes,
+                f.content_sha256,
+                f.line_count,
+                f.parse_status,
+            )
             for f in files
         ],
         "chunks": [
@@ -326,19 +340,105 @@ def _canonicalize_snapshot(session: Any, snapshot_id: uuid.UUID) -> dict[str, An
     }
 
 
-def _check_equivalence(inc_canon: dict[str, Any], full_canon: dict[str, Any]) -> dict[str, Any]:
+def _check_equivalence(
+    inc_canon: dict[str, Any], full_canon: dict[str, Any]
+) -> dict[str, Any]:
     mismatches: list[str] = []
-    for key in ("commit_sha", "files", "chunks", "symbols", "nodes", "edges", "scc_counts"):
+    for key in (
+        "commit_sha",
+        "files",
+        "chunks",
+        "symbols",
+        "nodes",
+        "edges",
+        "scc_counts",
+    ):
         if inc_canon[key] != full_canon[key]:
             mismatches.append(key)
+    source_eq = len(mismatches) == 0
     return {
-        "equivalent": len(mismatches) == 0,
+        "equivalent": source_eq,
+        "source_index_equivalent": source_eq,
         "mismatched_sections": mismatches,
         "file_count": len(inc_canon["files"]),
         "chunk_count": len(inc_canon["chunks"]),
         "symbol_count": len(inc_canon["symbols"]),
         "graph_node_count": len(inc_canon["nodes"]),
         "graph_edge_count": len(inc_canon["edges"]),
+    }
+
+
+def _check_embedding_equivalence(
+    session: Any,
+    *,
+    inc_snapshot_id: uuid.UUID,
+    inc_config_version: str,
+    full_snapshot_id: uuid.UUID,
+    full_config_version: str,
+) -> dict[str, Any]:
+    """Verify deterministic embedding vector & metadata equivalence separately from source/index."""
+    inc_rows = list(
+        session.execute(
+            select(IndexedFile.path, CodeChunk.chunk_index, ChunkEmbedding)
+            .join(CodeChunk, ChunkEmbedding.chunk_id == CodeChunk.id)
+            .join(IndexedFile, CodeChunk.file_id == IndexedFile.id)
+            .where(
+                ChunkEmbedding.snapshot_id == inc_snapshot_id,
+                ChunkEmbedding.config_version == inc_config_version,
+            )
+            .order_by(IndexedFile.path, CodeChunk.chunk_index)
+        ).all()
+    )
+    full_rows = list(
+        session.execute(
+            select(IndexedFile.path, CodeChunk.chunk_index, ChunkEmbedding)
+            .join(CodeChunk, ChunkEmbedding.chunk_id == CodeChunk.id)
+            .join(IndexedFile, CodeChunk.file_id == IndexedFile.id)
+            .where(
+                ChunkEmbedding.snapshot_id == full_snapshot_id,
+                ChunkEmbedding.config_version == full_config_version,
+            )
+            .order_by(IndexedFile.path, CodeChunk.chunk_index)
+        ).all()
+    )
+    if not inc_rows or len(inc_rows) != len(full_rows):
+        return {
+            "embedding_equivalent": False,
+            "inc_embedding_count": len(inc_rows),
+            "full_embedding_count": len(full_rows),
+            "max_vector_delta": None,
+        }
+    max_delta = 0.0
+    for (p_i, idx_i, ce_i), (p_f, idx_f, ce_f) in zip(inc_rows, full_rows, strict=True):
+        if (
+            (p_i, idx_i) != (p_f, idx_f)
+            or ce_i.model_name != ce_f.model_name
+            or ce_i.dimensions != ce_f.dimensions
+            or ce_i.token_count != ce_f.token_count
+        ):
+            return {
+                "embedding_equivalent": False,
+                "inc_embedding_count": len(inc_rows),
+                "full_embedding_count": len(full_rows),
+                "max_vector_delta": None,
+            }
+        v_i = parse_pgvector_literal(ce_i.embedding)
+        v_f = parse_pgvector_literal(ce_f.embedding)
+        if len(v_i) != len(v_f):
+            return {
+                "embedding_equivalent": False,
+                "inc_embedding_count": len(inc_rows),
+                "full_embedding_count": len(full_rows),
+                "max_vector_delta": None,
+            }
+        delta = max(abs(a - b) for a, b in zip(v_i, v_f, strict=True))
+        if delta > max_delta:
+            max_delta = delta
+    return {
+        "embedding_equivalent": max_delta < 1e-5,
+        "inc_embedding_count": len(inc_rows),
+        "full_embedding_count": len(full_rows),
+        "max_vector_delta": round(max_delta, 9),
     }
 
 
@@ -439,7 +539,9 @@ def _collect_db_storage_stats(db: Database) -> dict[str, Any]:
     sizes: dict[str, int] = {}
     with db.session_scope() as session:
         for tbl in tables:
-            val = session.execute(text(f"SELECT pg_total_relation_size('{tbl}')")).scalar()
+            val = session.execute(
+                text(f"SELECT pg_total_relation_size('{tbl}')")
+            ).scalar()
             sizes[tbl] = int(val or 0)
     total_bytes = sum(sizes.values())
     return {
@@ -574,12 +676,18 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
             last_eq: dict[str, Any] = {}
 
             for run_idx in range(args.runs):
-                with tempfile.TemporaryDirectory(prefix=f"repolens-p5-{scenario_name}-") as td:
+                with tempfile.TemporaryDirectory(
+                    prefix=f"repolens-p5-{scenario_name}-"
+                ) as td:
                     repo_dir = pathlib.Path(td) / "corpus"
                     _build_pinned_polyglot_corpus(repo_dir)
 
-                    slug_inc = f"b5-inc-{scenario_name[:12]}-{run_idx}-{uuid.uuid4().hex[:6]}"
-                    slug_full = f"b5-full-{scenario_name[:12]}-{run_idx}-{uuid.uuid4().hex[:6]}"
+                    slug_inc = (
+                        f"b5-inc-{scenario_name[:12]}-{run_idx}-{uuid.uuid4().hex[:6]}"
+                    )
+                    slug_full = (
+                        f"b5-full-{scenario_name[:12]}-{run_idx}-{uuid.uuid4().hex[:6]}"
+                    )
                     with db.session_scope() as session:
                         r_inc = upsert_repository(
                             session,
@@ -639,7 +747,10 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                         }
                         if scenario_name == "no_change_update"
                         else await _embed_snapshot_offline(
-                            db, run_emb_settings, repo_id=r_inc_id, snapshot_id=snap_inc_id
+                            db,
+                            run_emb_settings,
+                            repo_id=r_inc_id,
+                            snapshot_id=snap_inc_id,
                         )
                     )
 
@@ -651,7 +762,10 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                     full_times.append(t_full)
                     full_peaks.append(pk_full)
                     emb_full = await _embed_snapshot_offline(
-                        db, full_emb_settings, repo_id=r_full_id, snapshot_id=snap_full_id
+                        db,
+                        full_emb_settings,
+                        repo_id=r_full_id,
+                        snapshot_id=snap_full_id,
                     )
 
                     with db.session_scope() as session:
@@ -664,10 +778,44 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                             _canonicalize_snapshot(session, snap_inc_id),
                             _canonicalize_snapshot(session, snap_full_id),
                         )
-                        last_eq = {"scenario": scenario_name, **eq}
+                        emb_eq = _check_embedding_equivalence(
+                            session,
+                            inc_snapshot_id=snap_inc_id,
+                            inc_config_version=run_emb_settings.embedding_config_version,
+                            full_snapshot_id=snap_full_id,
+                            full_config_version=full_emb_settings.embedding_config_version,
+                        )
+                        last_eq = {
+                            "scenario": scenario_name,
+                            **eq,
+                            **emb_eq,
+                            "equivalent": bool(
+                                eq.get("source_index_equivalent")
+                                and emb_eq.get("embedding_equivalent")
+                            ),
+                        }
+                        req_reduction_pct = (
+                            round(
+                                (
+                                    1.0
+                                    - (
+                                        emb_inc["provider_requests"]
+                                        / emb_full["provider_requests"]
+                                    )
+                                )
+                                * 100.0,
+                                2,
+                            )
+                            if emb_full["provider_requests"] > 0
+                            else 0.0
+                        )
                         last_metrics = {
                             "effective_mode": ji.indexing_mode,
                             "fallback_reason": ji.fallback_reason,
+                            "cache_comparison": {
+                                "full_rebuild": "cold_cache",
+                                "incremental_sync": "warm_cache",
+                            },
                             "files_total": si.file_count,
                             "files_reused": ji.reused_files,
                             "files_reparsed": ji.reparsed_files,
@@ -679,6 +827,7 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                             "full_persist_ms": sf.persist_duration_ms,
                             "embedding_full_requests": emb_full["provider_requests"],
                             "embedding_inc_requests": emb_inc["provider_requests"],
+                            "embedding_request_reduction_pct": req_reduction_pct,
                             "embedding_cache_hits": emb_inc["cache_hits"],
                             "embedding_cache_hit_rate": emb_inc["cache_hit_rate"],
                         }
@@ -698,14 +847,22 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                     "full_timing": full_sum,
                     "incremental_timing": inc_sum,
                     "speedup_x": speedup,
+                    "wall_clock_faster": bool(speedup is not None and speedup > 1.0),
                     "full_peak_mem_mib": round(max(full_peaks), 3),
                     "inc_peak_mem_mib": round(max(inc_peaks), 3),
                     **last_metrics,
+                    "source_index_equivalence_passed": bool(
+                        last_eq.get("source_index_equivalent")
+                    ),
+                    "embedding_equivalence_passed": bool(
+                        last_eq.get("embedding_equivalent")
+                    ),
                     "logical_equivalence_passed": bool(last_eq.get("equivalent")),
                 }
             )
 
-        # Scenario 7: Non-ancestor commit fallback
+        # Scenario 7a: Genuine non-ancestor commit fallback (base commit preserved on base-branch
+        # while main resets to parent and commits diverged history -> merge-base returns 1)
         non_anc_times_inc: list[float] = []
         non_anc_times_full: list[float] = []
         non_anc_eq: dict[str, Any] = {}
@@ -714,6 +871,11 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
             with tempfile.TemporaryDirectory(prefix="repolens-p5-nonanc-") as td:
                 repo_dir = pathlib.Path(td) / "corpus"
                 _build_pinned_polyglot_corpus(repo_dir)
+                _git_commit(
+                    repo_dir,
+                    {"py/mod_01.py": "def before_diverge() -> int:\n    return 1\n"},
+                    message="commit C1 on base branch",
+                )
                 slug_a = f"b5-na-{run_idx}-{uuid.uuid4().hex[:6]}"
                 slug_b = f"b5-naf-{run_idx}-{uuid.uuid4().hex[:6]}"
                 with db.session_scope() as session:
@@ -732,8 +894,15 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                     ra_id, rb_id = ra.id, rb.id
 
                 await _index_repo(db, settings, repo_dir, repo_id=ra_id, mode="auto")
+                # Keep C1 reachable on base-branch while main resets to C0 and diverges to C2
                 subprocess.run(
-                    ["git", "checkout", "--orphan", "diverged"],
+                    ["git", "branch", "base-history", "HEAD"],
+                    cwd=repo_dir,
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["git", "reset", "--hard", "HEAD~1"],
                     cwd=repo_dir,
                     check=True,
                     capture_output=True,
@@ -741,13 +910,7 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                 _git_commit(
                     repo_dir,
                     {"py/core.py": "def diverged() -> int:\n    return 42\n"},
-                    message="orphan diverged commit",
-                )
-                subprocess.run(
-                    ["git", "branch", "-M", "diverged", "main"],
-                    cwd=repo_dir,
-                    check=True,
-                    capture_output=True,
+                    message="diverged commit C2 on main",
                 )
                 j_na, snap_na, t_na, _ = await _index_repo(
                     db, settings, repo_dir, repo_id=ra_id, mode="auto"
@@ -761,6 +924,9 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                 with db.session_scope() as session:
                     jrow = get_job(session, j_na)
                     non_anc_reason = jrow.fallback_reason if jrow else None
+                    assert non_anc_reason == "non_ancestor_commit", (
+                        f"Expected non_ancestor_commit, got {non_anc_reason}"
+                    )
                     non_anc_eq = {
                         "scenario": "non_ancestor_commit_fallback",
                         **_check_equivalence(
@@ -775,10 +941,102 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                 "runs": args.runs,
                 "full_timing": _summarize_timings(non_anc_times_full),
                 "incremental_timing": _summarize_timings(non_anc_times_inc),
-                "speedup_x": 1.0,
+                "speedup_x": round(
+                    statistics.median(non_anc_times_full)
+                    / statistics.median(non_anc_times_inc),
+                    2,
+                ),
                 "effective_mode": "full",
                 "fallback_reason": non_anc_reason,
+                "source_index_equivalence_passed": bool(
+                    non_anc_eq.get("source_index_equivalent")
+                ),
                 "logical_equivalence_passed": bool(non_anc_eq.get("equivalent")),
+            }
+        )
+
+        # Scenario 7b: Unavailable shallow history fallback (linear history deeper than
+        # incremental_git_fetch_depth=2 -> shallow boundary hides base commit)
+        unavail_settings = Settings(
+            embedding_provider="deterministic_test",
+            embedding_model="gemini-embedding-001",
+            embedding_dimensions=1536,
+            embedding_config_version="emb-v1",
+            snapshot_retention_count=10,
+            incremental_git_fetch_depth=2,
+        )
+        unavail_times_inc: list[float] = []
+        unavail_times_full: list[float] = []
+        unavail_eq: dict[str, Any] = {}
+        unavail_reason: str | None = None
+        for run_idx in range(args.runs):
+            with tempfile.TemporaryDirectory(prefix="repolens-p5-unavail-") as td:
+                repo_dir = pathlib.Path(td) / "corpus"
+                _build_pinned_polyglot_corpus(repo_dir)
+                slug_ua = f"b5-ua-{run_idx}-{uuid.uuid4().hex[:6]}"
+                slug_ub = f"b5-uaf-{run_idx}-{uuid.uuid4().hex[:6]}"
+                with db.session_scope() as session:
+                    ra = upsert_repository(
+                        session,
+                        canonical_url=f"https://github.com/repolens-bench/{slug_ua}",
+                        owner="repolens-bench",
+                        name=slug_ua,
+                    )
+                    rb = upsert_repository(
+                        session,
+                        canonical_url=f"https://github.com/repolens-bench/{slug_ub}",
+                        owner="repolens-bench",
+                        name=slug_ub,
+                    )
+                    ra_id, rb_id = ra.id, rb.id
+
+                await _index_repo(db, unavail_settings, repo_dir, repo_id=ra_id, mode="auto")
+                for step in range(1, 6):
+                    _git_commit(
+                        repo_dir,
+                        {"py/core.py": f"def step_fn() -> int:\n    return {step}\n"},
+                        message=f"linear step {step}",
+                    )
+                j_ua, snap_ua, t_ua, _ = await _index_repo(
+                    db, unavail_settings, repo_dir, repo_id=ra_id, mode="auto"
+                )
+                _, snap_uaf, t_uaf, _ = await _index_repo(
+                    db, unavail_settings, repo_dir, repo_id=rb_id, mode="full"
+                )
+                assert snap_ua and snap_uaf
+                unavail_times_inc.append(t_ua)
+                unavail_times_full.append(t_uaf)
+                with db.session_scope() as session:
+                    jrow = get_job(session, j_ua)
+                    unavail_reason = jrow.fallback_reason if jrow else None
+                    assert unavail_reason == "history_unavailable", (
+                        f"Expected history_unavailable, got {unavail_reason}"
+                    )
+                    unavail_eq = {
+                        "scenario": "unavailable_shallow_history_fallback",
+                        **_check_equivalence(
+                            _canonicalize_snapshot(session, snap_ua),
+                            _canonicalize_snapshot(session, snap_uaf),
+                        ),
+                    }
+        equivalence_reports.append(unavail_eq)
+        results.append(
+            {
+                "scenario": "unavailable_shallow_history_fallback",
+                "runs": args.runs,
+                "full_timing": _summarize_timings(unavail_times_full),
+                "incremental_timing": _summarize_timings(unavail_times_inc),
+                "speedup_x": round(
+                    statistics.median(unavail_times_full)
+                    / statistics.median(unavail_times_inc),
+                    2,
+                ),
+                "effective_mode": "full",
+                "fallback_reason": unavail_reason,
+                "source_index_equivalence_passed": bool(
+                    unavail_eq.get("source_index_equivalent")
+                ),
+                "logical_equivalence_passed": bool(unavail_eq.get("equivalent")),
             }
         )
 
@@ -866,7 +1124,9 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                 db, settings, repo_dir, repo_id=rw_id, mode="full"
             )
             assert snap_w1 is not None
-            await _embed_snapshot_offline(db, settings, repo_id=rw_id, snapshot_id=snap_w1)
+            await _embed_snapshot_offline(
+                db, settings, repo_id=rw_id, snapshot_id=snap_w1
+            )
 
             for r_i in range(args.runs):
                 sha_w_prev = subprocess.check_output(
@@ -897,9 +1157,12 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                     },
                 }
                 raw_bytes = json.dumps(payload_obj).encode("utf-8")
-                sig = "sha256=" + hmac.new(
-                    secret.encode("utf-8"), raw_bytes, hashlib.sha256
-                ).hexdigest()
+                sig = (
+                    "sha256="
+                    + hmac.new(
+                        secret.encode("utf-8"), raw_bytes, hashlib.sha256
+                    ).hexdigest()
+                )
 
                 t_wh0 = time.perf_counter()
                 assert verify_github_signature(
@@ -924,18 +1187,21 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                     assert claimed_w and claimed_w.attempt_token
                     w_tok = claimed_w.attempt_token
 
-                cloner = GitCloner()
+                wh_cloner = GitCloner()
                 wh_pipe = IndexingPipeline(
                     settings=settings,
                     db=db,
-                    clone_strategy=lambda _r, ws, br, cc: cloner.clone_local_fixture(
+                    clone_strategy=lambda _r, ws, br, cc, c=wh_cloner: c.clone_local_fixture(
                         repo_dir, ws, branch_or_ref=br, cancel_check=cc
                     ),
                 )
                 w_exec = await wh_pipe.execute_claimed_job(
                     wh_res.enqueue_job_id, attempt_token=w_tok
                 )
-                assert w_exec.final_status == "completed" and w_exec.snapshot_id is not None
+                assert (
+                    w_exec.final_status == "completed"
+                    and w_exec.snapshot_id is not None
+                )
                 await _embed_snapshot_offline(
                     db, settings, repo_id=rw_id, snapshot_id=w_exec.snapshot_id
                 )
@@ -1001,13 +1267,28 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                             capture_output=True,
                         )
                         await _index_repo(
-                            db, settings, real_dir, repo_id=ri_id, mode="full", ref="bench-base"
+                            db,
+                            settings,
+                            real_dir,
+                            repo_id=ri_id,
+                            mode="full",
+                            ref="bench-base",
                         )
                         j_ri, s_ri, t_ri, _ = await _index_repo(
-                            db, settings, real_dir, repo_id=ri_id, mode="auto", ref="main"
+                            db,
+                            settings,
+                            real_dir,
+                            repo_id=ri_id,
+                            mode="auto",
+                            ref="main",
                         )
                         _, s_rf, t_rf, _ = await _index_repo(
-                            db, settings, real_dir, repo_id=rf_id, mode="full", ref="main"
+                            db,
+                            settings,
+                            real_dir,
+                            repo_id=rf_id,
+                            mode="full",
+                            ref="main",
                         )
                         assert s_ri and s_rf
                         with db.session_scope() as session:
@@ -1022,9 +1303,15 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                                 "target_commit_sha": head_sha_real,
                                 "full_wall_ms": round(t_rf, 3),
                                 "incremental_wall_ms": round(t_ri, 3),
-                                "speedup_x": round(t_rf / t_ri, 2) if t_ri > 0 else None,
-                                "files_reused": j_ri_row.reused_files if j_ri_row else 0,
-                                "files_reparsed": j_ri_row.reparsed_files if j_ri_row else 0,
+                                "speedup_x": round(t_rf / t_ri, 2)
+                                if t_ri > 0
+                                else None,
+                                "files_reused": j_ri_row.reused_files
+                                if j_ri_row
+                                else 0,
+                                "files_reparsed": j_ri_row.reparsed_files
+                                if j_ri_row
+                                else 0,
                                 "equivalence": eq_real,
                             }
                             equivalence_reports.append(
@@ -1083,7 +1370,12 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                         api_key=live_settings.gemini_api_key.get_secret_value(),  # type: ignore[union-attr]
                         model_name=live_settings.gemini_generation_model,
                     )
-                    rag = RagService(settings=live_settings, retriever=retriever, generator=gen, db=db)
+                    rag = RagService(
+                        settings=live_settings,
+                        retriever=retriever,
+                        generator=gen,
+                        db=db,
+                    )
                     ans_ok = await rag.ask(
                         repository_id=rg_id,
                         owner="repolens-bench",
@@ -1091,7 +1383,9 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                         canonical_url=f"https://github.com/repolens-bench/{slug_g}",
                         snapshot_id=snap_g2,
                         commit_sha=sha_g2,
-                        question="How does verify_webhook_token compare signatures in auth/tokens.py?",
+                        question=(
+                            "How does verify_webhook_token compare signatures in auth/tokens.py?"
+                        ),
                         mode="lexical",
                     )
                     ans_oos = await rag.ask(
@@ -1112,7 +1406,8 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                         "answerable_grounding_status": ans_ok.grounding_status,
                         "unanswerable_abstained": ans_oos.insufficient_evidence,
                         "unanswerable_grounding_status": ans_oos.grounding_status,
-                        "total_tokens": ans_ok.usage.total_tokens + ans_oos.usage.total_tokens,
+                        "total_tokens": ans_ok.usage.total_tokens
+                        + ans_oos.usage.total_tokens,
                     }
             except Exception as exc:
                 failures.append({"stage": "live_gemini_eval", "error": str(exc)})
@@ -1139,7 +1434,18 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
             "webhook_to_ready": _summarize_timings(wh_latencies),
             "real_repository_commit_pair": real_repo_pair,
             "logical_equivalence_summary": {
-                "all_passed": all(bool(r.get("equivalent")) for r in equivalence_reports),
+                "all_passed": all(
+                    bool(r.get("equivalent")) for r in equivalence_reports
+                ),
+                "all_source_index_passed": all(
+                    bool(r.get("source_index_equivalent", r.get("equivalent")))
+                    for r in equivalence_reports
+                ),
+                "all_embedding_passed": all(
+                    bool(r.get("embedding_equivalent"))
+                    for r in equivalence_reports
+                    if "embedding_equivalent" in r
+                ),
                 "reports": equivalence_reports,
             },
             "database_storage": db_storage,
@@ -1150,7 +1456,9 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
         db.dispose()
 
 
-def _write_outputs(report: dict[str, Any], out_json: pathlib.Path, out_csv: pathlib.Path) -> None:
+def _write_outputs(
+    report: dict[str, Any], out_json: pathlib.Path, out_csv: pathlib.Path
+) -> None:
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
@@ -1165,14 +1473,20 @@ def _write_outputs(report: dict[str, Any], out_json: pathlib.Path, out_csv: path
                 "inc_median_ms",
                 "inc_p95_ms",
                 "speedup_x",
+                "wall_clock_faster",
                 "files_reused",
                 "files_reparsed",
                 "chunks_reused",
                 "chunks_recomputed",
+                "embedding_full_requests",
                 "embedding_inc_requests",
+                "embedding_request_reduction_pct",
                 "embedding_cache_hits",
                 "embedding_cache_hit_rate",
                 "graph_recompute_ms",
+                "fallback_reason",
+                "source_index_equivalence_passed",
+                "embedding_equivalence_passed",
                 "logical_equivalence_passed",
             ]
         )
@@ -1188,22 +1502,32 @@ def _write_outputs(report: dict[str, Any], out_json: pathlib.Path, out_csv: path
                     it.get("median_ms", ""),
                     it.get("p95_ms", ""),
                     row.get("speedup_x", ""),
+                    row.get("wall_clock_faster", ""),
                     row.get("files_reused", ""),
                     row.get("files_reparsed", ""),
                     row.get("chunks_reused", ""),
                     row.get("chunks_recomputed", ""),
+                    row.get("embedding_full_requests", ""),
                     row.get("embedding_inc_requests", ""),
+                    row.get("embedding_request_reduction_pct", ""),
                     row.get("embedding_cache_hits", ""),
                     row.get("embedding_cache_hit_rate", ""),
                     row.get("graph_recompute_ms", ""),
+                    row.get("fallback_reason", ""),
+                    row.get("source_index_equivalence_passed", ""),
+                    row.get("embedding_equivalence_passed", ""),
                     row.get("logical_equivalence_passed", ""),
                 ]
             )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="RepoLens Phase 5 Incremental Benchmark Suite")
-    parser.add_argument("--runs", type=int, default=3, help="Repeated runs per scenario.")
+    parser = argparse.ArgumentParser(
+        description="RepoLens Phase 5 Incremental Benchmark Suite"
+    )
+    parser.add_argument(
+        "--runs", type=int, default=3, help="Repeated runs per scenario."
+    )
     parser.add_argument(
         "--skip-network",
         action="store_true",
@@ -1217,12 +1541,18 @@ def main() -> None:
     parser.add_argument(
         "--out-json",
         type=pathlib.Path,
-        default=REPO_ROOT / "benchmarks" / "results" / "phase5_incremental_benchmark.json",
+        default=REPO_ROOT
+        / "benchmarks"
+        / "results"
+        / "phase5_incremental_benchmark.json",
     )
     parser.add_argument(
         "--out-csv",
         type=pathlib.Path,
-        default=REPO_ROOT / "benchmarks" / "results" / "phase5_incremental_benchmark.csv",
+        default=REPO_ROOT
+        / "benchmarks"
+        / "results"
+        / "phase5_incremental_benchmark.csv",
     )
     args = parser.parse_args()
     report = asyncio.run(run_benchmarks(args))
