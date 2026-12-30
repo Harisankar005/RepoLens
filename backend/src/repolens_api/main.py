@@ -12,10 +12,14 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from repolens_api.api.routes.health import router as health_router
+from repolens_api.api.routes.jobs import router as jobs_router
+from repolens_api.api.routes.repositories import router as repositories_router
 from repolens_api.api.routes.system import router as system_router
 from repolens_api.core.config import Settings, get_settings
 from repolens_api.core.exceptions import register_exception_handlers
 from repolens_api.core.logging import configure_logging, request_id_ctx
+from repolens_api.db.session import Database
+from repolens_api.worker.queue import RedisJobQueue
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +33,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
         logger.info(
             "Starting RepoLens API",
             extra={
@@ -40,12 +44,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
         )
         yield
+        queue: RedisJobQueue | None = getattr(fastapi_app.state, "job_queue", None)
+        if queue is not None:
+            await queue.aclose()
+        db: Database | None = getattr(fastapi_app.state, "database", None)
+        if db is not None:
+            db.dispose()
         logger.info("Shutting down RepoLens API")
 
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.version,
-        description="RepoLens open-source AI codebase intelligence engine (Phase 1 Foundation).",
+        description=(
+            "RepoLens open-source AI codebase intelligence engine "
+            "(Phase 2 Repository Ingestion & AST Indexing)."
+        ),
         lifespan=lifespan,
     )
 
@@ -88,6 +101,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(system_router)
+    app.include_router(repositories_router)
+    app.include_router(jobs_router)
 
     return app
 

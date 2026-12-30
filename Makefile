@@ -1,4 +1,4 @@
-.PHONY: infra-up infra-down stack-up stack-down backend-test frontend-test lint
+.PHONY: infra-up infra-down stack-up stack-down db-migrate worker backend-test frontend-test lint
 
 infra-up:
 	docker compose --env-file .env -f infrastructure/docker-compose.dev.yml up -d
@@ -11,6 +11,12 @@ stack-up:
 
 stack-down:
 	docker compose -f infrastructure/docker-compose.yml down
+
+db-migrate:
+	cd backend && alembic upgrade head
+
+worker:
+	cd backend && python -m repolens_api.worker.main
 
 backend-test:
 	cd backend && pytest tests/unit

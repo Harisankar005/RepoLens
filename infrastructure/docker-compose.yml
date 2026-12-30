@@ -43,6 +43,12 @@ services:
       dockerfile: Dockerfile
     container_name: repolens-backend
     restart: unless-stopped
+    command:
+      [
+        "sh",
+        "-c",
+        "alembic upgrade head && uvicorn repolens_api.main:app --host 0.0.0.0 --port 8000",
+      ]
     environment:
       REPOLENS_APP_NAME: ${REPOLENS_APP_NAME:-RepoLens}
       REPOLENS_ENV: ${REPOLENS_ENV:-development}
@@ -53,6 +59,8 @@ services:
       REPOLENS_CORS_ORIGINS: ${REPOLENS_CORS_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173","http://localhost:3000"]}
       REPOLENS_DATABASE_URL: postgresql://${POSTGRES_USER:-repolens}:${POSTGRES_PASSWORD:-repolens_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-repolens}
       REPOLENS_REDIS_URL: redis://redis:6379/0
+      REPOLENS_JOB_MAX_ATTEMPTS: ${REPOLENS_JOB_MAX_ATTEMPTS:-3}
+      REPOLENS_JOB_RETRY_BACKOFF_BASE_SECONDS: ${REPOLENS_JOB_RETRY_BACKOFF_BASE_SECONDS:-5.0}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     ports:
@@ -67,7 +75,40 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-      start_period: 5s
+      start_period: 10s
+
+  worker:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: repolens-worker
+    restart: unless-stopped
+    command: ["repolens-worker"]
+    environment:
+      REPOLENS_APP_NAME: ${REPOLENS_APP_NAME:-RepoLens}
+      REPOLENS_ENV: ${REPOLENS_ENV:-development}
+      REPOLENS_LOG_LEVEL: ${REPOLENS_LOG_LEVEL:-INFO}
+      REPOLENS_LOG_FORMAT: ${REPOLENS_LOG_FORMAT:-json}
+      REPOLENS_DATABASE_URL: postgresql://${POSTGRES_USER:-repolens}:${POSTGRES_PASSWORD:-repolens_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-repolens}
+      REPOLENS_REDIS_URL: redis://redis:6379/0
+      REPOLENS_WORKER_CONCURRENCY: ${REPOLENS_WORKER_CONCURRENCY:-2}
+      REPOLENS_CLONE_TIMEOUT_SECONDS: ${REPOLENS_CLONE_TIMEOUT_SECONDS:-120.0}
+      REPOLENS_JOB_TIMEOUT_SECONDS: ${REPOLENS_JOB_TIMEOUT_SECONDS:-300.0}
+      REPOLENS_MAX_REPO_SIZE_BYTES: ${REPOLENS_MAX_REPO_SIZE_BYTES:-157286400}
+      REPOLENS_MAX_FILE_COUNT: ${REPOLENS_MAX_FILE_COUNT:-5000}
+      REPOLENS_MAX_FILE_SIZE_BYTES: ${REPOLENS_MAX_FILE_SIZE_BYTES:-524288}
+      REPOLENS_MAX_TOTAL_INDEXED_BYTES: ${REPOLENS_MAX_TOTAL_INDEXED_BYTES:-52428800}
+      REPOLENS_CHUNK_MAX_CHARS: ${REPOLENS_CHUNK_MAX_CHARS:-1800}
+      REPOLENS_CHUNK_MIN_CHARS: ${REPOLENS_CHUNK_MIN_CHARS:-120}
+      REPOLENS_CHUNK_OVERLAP_CHARS: ${REPOLENS_CHUNK_OVERLAP_CHARS:-200}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
 
   frontend:
     build:

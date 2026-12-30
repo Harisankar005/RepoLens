@@ -46,6 +46,13 @@ export default defineConfig({
       timeout: 30_000,
     },
     {
+      command: `"${backendPython}" "${path.resolve(import.meta.dirname, "./e2e_worker.py")}"`,
+      cwd: path.resolve(import.meta.dirname, "../../backend"),
+      url: "http://127.0.0.1:8099/health",
+      reuseExistingServer: !process.env.CI,
+      timeout: 30_000,
+    },
+    {
       command: "npm run dev -- --host 127.0.0.1 --port 5173",
       cwd: path.resolve(import.meta.dirname, "../../frontend"),
       url: "http://127.0.0.1:5173",

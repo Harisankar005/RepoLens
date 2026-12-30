@@ -1,13 +1,19 @@
-"""Non-sensitive runtime system metadata endpoint."""
+"""Non-sensitive runtime system metadata endpoint with schema and worker diagnostics."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
+from repolens_api.api.dependencies import get_database, get_job_queue
 from repolens_api.core.config import Settings, get_settings
+from repolens_api.db.session import Database
+from repolens_api.worker.queue import RedisJobQueue
 
 router = APIRouter(prefix="/api/v1/system", tags=["system"])
 
@@ -22,8 +28,33 @@ class PhaseCapability(BaseModel):
     summary: str
 
 
+class SchemaDiagnostics(BaseModel):
+    """PostgreSQL Alembic schema diagnostic summary."""
+
+    alembic_revision: str | None = None
+    expected_revision: str = "0002_job_attempt_token"
+    migrated: bool = False
+
+
+class WorkerDiagnosticItem(BaseModel):
+    """Live worker process telemetry reported via Redis."""
+
+    worker_id: str
+    active_jobs: int
+    concurrency: int
+    updated_at: str
+
+
+class WorkerDiagnostics(BaseModel):
+    """Summary of active indexing worker processes."""
+
+    active_workers: int = 0
+    total_concurrency: int = 0
+    workers: list[WorkerDiagnosticItem] = []
+
+
 class SystemInfoResponse(BaseModel):
-    """Redacted runtime configuration and phase status."""
+    """Redacted runtime configuration, phase status, and worker/schema diagnostics."""
 
     service: str
     version: str
@@ -32,15 +63,62 @@ class SystemInfoResponse(BaseModel):
     targets: dict[str, str]
     integrations: dict[str, bool]
     capabilities: list[PhaseCapability]
+    schema_info: SchemaDiagnostics = SchemaDiagnostics()
+    worker_info: WorkerDiagnostics = WorkerDiagnostics()
 
 
 @router.get(
     "/info",
     response_model=SystemInfoResponse,
-    summary="Runtime configuration and phase capability summary",
+    summary="Runtime configuration, phase capabilities, and worker/schema diagnostics",
 )
-async def get_system_info(settings: Settings = Depends(get_settings)) -> SystemInfoResponse:
-    """Return non-secret system metadata and accurate phase implementation status."""
+async def get_system_info(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    db: Database = Depends(get_database),
+    queue: RedisJobQueue = Depends(get_job_queue),
+) -> SystemInfoResponse:
+    """Return non-secret system metadata, live diagnostics, and accurate phase status."""
+    schema_diag = SchemaDiagnostics()
+    worker_diag = WorkerDiagnostics()
+
+    # Best-effort bounded diagnostics so /api/v1/system/info stays resilient in offline tests.
+    if getattr(request.app.state, "database", None) is not None or settings.env != "test":
+        try:
+            rev = await asyncio.wait_for(
+                asyncio.to_thread(db.get_alembic_revision),
+                timeout=settings.db_connect_timeout_seconds,
+            )
+            schema_diag = SchemaDiagnostics(
+                alembic_revision=rev,
+                expected_revision="0002_job_attempt_token",
+                migrated=(rev == "0002_job_attempt_token"),
+            )
+        except (SQLAlchemyError, TimeoutError, OSError):
+            pass
+
+    if getattr(request.app.state, "job_queue", None) is not None or settings.env != "test":
+        try:
+            workers = await asyncio.wait_for(
+                queue.list_active_workers(),
+                timeout=settings.redis_connect_timeout_seconds,
+            )
+            worker_diag = WorkerDiagnostics(
+                active_workers=len(workers),
+                total_concurrency=sum(w.concurrency for w in workers),
+                workers=[
+                    WorkerDiagnosticItem(
+                        worker_id=w.worker_id,
+                        active_jobs=w.active_jobs,
+                        concurrency=w.concurrency,
+                        updated_at=w.updated_at,
+                    )
+                    for w in workers
+                ],
+            )
+        except (RedisError, TimeoutError, OSError):
+            pass
+
     return SystemInfoResponse(
         service=settings.app_name,
         version=settings.version,
@@ -69,10 +147,10 @@ async def get_system_info(settings: Settings = Depends(get_settings)) -> SystemI
                 id="ast-indexing",
                 name="GitHub Ingestion & Tree-sitter AST Indexing",
                 target_phase="Phase 2",
-                status="planned",
+                status="implemented",
                 summary=(
-                    "Repository cloning, AST-aware structural chunking, "
-                    "and Redis-backed async indexing jobs."
+                    "Secure shallow Git cloning, Python/JS/TS/TSX/Go AST parsing, "
+                    "deterministic structural chunking, and Redis-backed async worker."
                 ),
             ),
             PhaseCapability(
@@ -100,4 +178,6 @@ async def get_system_info(settings: Settings = Depends(get_settings)) -> SystemI
                 summary="Delta re-indexing on git diffs and webhook triggers.",
             ),
         ],
+        schema_info=schema_diag,
+        worker_info=worker_diag,
     )
