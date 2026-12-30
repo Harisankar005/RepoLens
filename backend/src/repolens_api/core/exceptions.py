@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Sequence
 
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
@@ -10,6 +12,27 @@ from fastapi.responses import JSONResponse
 from repolens_api.core.logging import request_id_ctx
 
 logger = logging.getLogger(__name__)
+
+_SECRET_PATTERNS = (
+    re.compile(r"AIza[0-9A-Za-z\-_]{16,}"),
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9\-._~+/]+=*"),
+    re.compile(r"(?i)(x-goog-api-key['\":\s=]+)[^\s,;'\"]+"),
+    re.compile(r"(?i)(api[_-]?key['\":\s=]+)[^\s,;'\"]+"),
+)
+
+
+def sanitize_error_message(message: str, secrets: Sequence[str] = ()) -> str:
+    """Redact API keys, tokens, and header secrets from provider error messages."""
+    sanitized = message
+    for secret in secrets:
+        if secret and len(secret) >= 4:
+            sanitized = sanitized.replace(secret, "[REDACTED]")
+    for idx, pattern in enumerate(_SECRET_PATTERNS):
+        if idx == 0:
+            sanitized = pattern.sub("[REDACTED_KEY]", sanitized)
+        else:
+            sanitized = pattern.sub(r"\1[REDACTED]", sanitized)
+    return sanitized
 
 
 class RepoLensError(Exception):
@@ -98,6 +121,62 @@ class StaleAttemptError(ConflictError):
             code="stale_job_attempt",
             details=details,
         )
+
+
+class EmbeddingNotReadyError(ConflictError):
+    """Raised when vector search or RAG is requested before compatible embeddings are ready."""
+
+    def __init__(
+        self,
+        message: str = "Compatible embeddings are not ready for this repository snapshot.",
+        *,
+        code: str = "embedding_not_ready",
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            code=code,
+            details=details,
+        )
+
+
+class BudgetExceededError(RepoLensError):
+    """Raised when an operation would exceed configured provider request or cost limits."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "embedding_budget_exceeded",
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            code=code,
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            details=details,
+        )
+
+
+class ProviderError(RepoLensError):
+    """Raised when an external AI provider fails, times out, or is unconfigured."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "provider_error",
+        status_code: int = status.HTTP_502_BAD_GATEWAY,
+        retryable: bool = False,
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            code=code,
+            status_code=status_code,
+            details=details,
+        )
+        self.retryable = retryable
 
 
 def register_exception_handlers(app: FastAPI) -> None:

@@ -85,6 +85,14 @@ class AttemptControl:
             self.abort_reason = reason
         self.abort_event.set()
 
+    def is_cancelled(self) -> bool:
+        """Return whether this attempt has been signalled to abort."""
+        return self.abort_event.is_set()
+
+    def remaining_seconds(self) -> float:
+        """Return remaining monotonic seconds before this attempt's hard deadline."""
+        return self.deadline_monotonic - time.monotonic()
+
 
 @dataclass(frozen=True, slots=True)
 class PipelineExecutionResult:
