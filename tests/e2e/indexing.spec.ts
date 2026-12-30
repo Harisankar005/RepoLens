@@ -45,5 +45,40 @@ test.describe("Phase 2 Repository Ingestion & AST Indexing", () => {
     const symbolsPanel = detailSection.getByRole("tabpanel", { name: /Symbols/i });
     await expect(symbolsPanel.getByRole("cell", { name: "IndexEngine.run", exact: true })).toBeVisible();
     await expect(symbolsPanel.getByRole("cell", { name: "checkStatus", exact: true })).toBeVisible();
+
+    // Generate embeddings for the indexed repository using deterministic CI provider.
+    const embedBtn = detailSection.getByRole("button", { name: /Generate Embeddings|Resume Embeddings/i });
+    if (await embedBtn.isVisible() && await embedBtn.isEnabled()) {
+      await embedBtn.click();
+    }
+    await expect(detailSection.getByText("Embeddings Ready")).toBeVisible({ timeout: 25_000 });
+
+    // Search source code via Hybrid Retrieval.
+    await detailSection.getByRole("tab", { name: /Code Search/i }).click();
+    const searchPanel = detailSection.getByRole("tabpanel", { name: /Code Search/i });
+    await searchPanel.getByLabel(/Search Query/i).fill("IndexEngine.run");
+    await searchPanel.getByRole("button", { name: /Search Code/i }).click();
+    await expect(searchPanel.getByText(/src\/engine\.py/i).first()).toBeVisible({ timeout: 15_000 });
+
+    // Ask a question via Streaming Q&A and inspect clicked inline citation.
+    await detailSection.getByRole("tab", { name: /Ask Codebase/i }).click();
+    const askPanel = detailSection.getByRole("tabpanel", { name: /Ask Codebase/i });
+    await askPanel.getByLabel(/Ask a Question About/i).fill("How does IndexEngine.run work?");
+    await askPanel.getByRole("button", { name: /Ask Codebase/i }).click();
+
+    await expect(askPanel.getByText("Verified Citations")).toBeVisible({ timeout: 15_000 });
+    await askPanel.getByRole("button", { name: "[E1]" }).click();
+    const viewer = askPanel.getByLabel("Cited source code viewer");
+    await expect(viewer).toBeVisible({ timeout: 10_000 });
+    await expect(viewer.getByText("src/engine.py")).toBeVisible();
+
+    // Ask an out-of-scope question and verify insufficient-evidence handling.
+    await askPanel
+      .getByLabel(/Ask a Question About/i)
+      .fill("How does Kubernetes ingress TLS termination work?");
+    await askPanel.getByRole("button", { name: /Ask Codebase/i }).click();
+    await expect(askPanel.getByText(/Insufficient Evidence/i).first()).toBeVisible({
+      timeout: 15_000,
+    });
   });
 });
