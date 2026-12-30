@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -184,6 +185,20 @@ def _is_excluded_file(filename: str) -> bool:
         return True
     _, ext = os.path.splitext(lower)
     return ext in BINARY_EXTENSIONS
+
+
+def get_file_eligibility_fingerprint() -> str:
+    """Return a deterministic SHA-256 fingerprint of file/directory eligibility rules."""
+    payload = json.dumps(
+        {
+            "excluded_dirs": sorted(EXCLUDED_DIR_NAMES),
+            "excluded_files": sorted(EXCLUDED_FILE_NAMES),
+            "binary_extensions": sorted(BINARY_EXTENSIONS),
+            "skipped_suffixes": list(SKIPPED_GENERATED_SUFFIXES),
+        },
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def discover_eligible_files(

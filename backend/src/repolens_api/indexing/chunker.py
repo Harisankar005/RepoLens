@@ -10,6 +10,8 @@ import tree_sitter as ts
 
 from repolens_api.indexing.parser import ExtractedSymbol, ParsedAstResult, compute_line_span
 
+CHUNKER_RULES_VERSION = "chunker-v1"
+
 
 @dataclass(frozen=True, slots=True)
 class ChunkConfig:
@@ -19,6 +21,7 @@ class ChunkConfig:
     min_chars: int = 120
     overlap_chars: int = 200
     parser_config_version: str = "ts-0.24-v1"
+    chunker_version: str = CHUNKER_RULES_VERSION
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize configuration for snapshot metadata persistence."""
@@ -27,6 +30,7 @@ class ChunkConfig:
             "min_chars": self.min_chars,
             "overlap_chars": self.overlap_chars,
             "parser_config_version": self.parser_config_version,
+            "chunker_version": self.chunker_version,
         }
 
 

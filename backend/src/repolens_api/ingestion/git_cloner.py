@@ -515,6 +515,185 @@ def parse_git_diff_name_status_z(raw_output: str) -> list[GitDiffEntry]:
     return entries
 
 
+def resolve_remote_branch_head(
+    repo: CanonicalGitHubRepo,
+    branch: str,
+    *,
+    timeout_seconds: float = 5.0,
+) -> str | None:
+    """Query the remote branch head SHA via SSRF-guarded `git ls-remote`; None if unreachable."""
+    validated_branch = validate_git_ref(branch)
+    if not validated_branch:
+        return None
+    try:
+        verify_public_github_destination(repo.clone_url)
+        env = build_git_env(allowed_protocols="https")
+        proc = subprocess.run(
+            [
+                "git",
+                "-c",
+                "http.followRedirects=false",
+                "-c",
+                "credential.helper=",
+                "-c",
+                "protocol.file.allow=never",
+                "ls-remote",
+                "--heads",
+                repo.clone_url,
+                f"refs/heads/{validated_branch}",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+            shell=False,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, RepoLensError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and _GIT_SHA_RE.match(parts[0]):
+            return parts[0].lower()
+    return None
+
+
+def checkout_target_commit(
+    cloned: ClonedRepository,
+    *,
+    target_commit_sha: str,
+    branch_or_ref: str | None = None,
+    fetch_depth: int = 50,
+    timeout_seconds: float = 60.0,
+    max_repo_size_bytes: int = 150 * 1024 * 1024,
+    cancel_check: Callable[[], bool] | None = None,
+    deadline_monotonic: float | None = None,
+) -> ClonedRepository:
+    """Ensure checkout_dir sits on the exact `target_commit_sha` rather than a moved branch head."""
+    normalized_target = target_commit_sha.strip().lower()
+    if not _GIT_SHA_RE.match(normalized_target):
+        raise ValidationError(
+            "Invalid target commit SHA format.",
+            code="invalid_target_commit_sha",
+        )
+    if cloned.commit_sha.lower() == normalized_target:
+        return ClonedRepository(
+            checkout_dir=cloned.checkout_dir,
+            commit_sha=normalized_target,
+            resolved_ref=branch_or_ref or cloned.resolved_ref,
+            checkout_size_bytes=cloned.checkout_size_bytes,
+            clone_duration_ms=cloned.clone_duration_ms,
+            allow_file_protocol=cloned.allow_file_protocol,
+            source_clone_url=cloned.source_clone_url,
+        )
+
+    env = build_git_env(allowed_protocols="file" if cloned.allow_file_protocol else "https")
+    if not _has_local_commit(cloned.checkout_dir, normalized_target, env):
+        if not cloned.allow_file_protocol and cloned.source_clone_url:
+            verify_public_github_destination(cloned.source_clone_url)
+        fetch_sha_cmd = [
+            "git",
+            "-C",
+            str(cloned.checkout_dir),
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "credential.helper=",
+            "-c",
+            f"protocol.file.allow={'always' if cloned.allow_file_protocol else 'never'}",
+            "fetch",
+            "--depth=1",
+            "--no-tags",
+            "origin",
+            normalized_target,
+        ]
+        rc, _out, _err = _run_cancellable_process(
+            fetch_sha_cmd,
+            env=env,
+            timeout_seconds=timeout_seconds,
+            cancel_check=cancel_check,
+            deadline_monotonic=deadline_monotonic,
+        )
+        if rc != 0 or not _has_local_commit(cloned.checkout_dir, normalized_target, env):
+            deepen_cmd = [
+                "git",
+                "-C",
+                str(cloned.checkout_dir),
+                "-c",
+                "http.followRedirects=false",
+                "-c",
+                "credential.helper=",
+                "-c",
+                f"protocol.file.allow={'always' if cloned.allow_file_protocol else 'never'}",
+                "fetch",
+                f"--deepen={max(2, fetch_depth)}",
+                "--no-tags",
+                "origin",
+            ]
+            _run_cancellable_process(
+                deepen_cmd,
+                env=env,
+                timeout_seconds=timeout_seconds,
+                cancel_check=cancel_check,
+                deadline_monotonic=deadline_monotonic,
+            )
+
+    if not _has_local_commit(cloned.checkout_dir, normalized_target, env):
+        raise GitCloneError(
+            f"Target commit '{normalized_target}' could not be resolved from origin.",
+            code="target_commit_not_found",
+            retryable=False,
+        )
+
+    co_proc = subprocess.run(
+        ["git", "-C", str(cloned.checkout_dir), "checkout", "--detach", normalized_target],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        shell=False,
+        env=env,
+        check=False,
+    )
+    if co_proc.returncode != 0:
+        raise GitCloneError(
+            f"Failed to check out target commit '{normalized_target}'.",
+            code="target_commit_checkout_failed",
+            retryable=False,
+        )
+
+    actual_sha, _ = _resolve_git_metadata(cloned.checkout_dir, env)
+    if actual_sha.lower() != normalized_target:
+        raise GitCloneError(
+            f"Checked-out commit '{actual_sha}' does not match target '{normalized_target}'.",
+            code="target_commit_mismatch",
+            retryable=False,
+        )
+
+    checkout_size = measure_directory_size_bytes(cloned.checkout_dir)
+    if checkout_size > max_repo_size_bytes:
+        raise RepoLimitExceededError(
+            f"Checked-out repository size ({checkout_size} bytes) exceeds limit "
+            f"({max_repo_size_bytes} bytes).",
+            code="max_repo_size_exceeded",
+        )
+
+    return ClonedRepository(
+        checkout_dir=cloned.checkout_dir,
+        commit_sha=actual_sha.lower(),
+        resolved_ref=branch_or_ref or cloned.resolved_ref,
+        checkout_size_bytes=checkout_size,
+        clone_duration_ms=cloned.clone_duration_ms,
+        allow_file_protocol=cloned.allow_file_protocol,
+        source_clone_url=cloned.source_clone_url,
+    )
+
+
 def compute_incremental_git_diff(
     checkout_dir: Path,
     *,
@@ -572,6 +751,33 @@ def compute_incremental_git_diff(
             )
 
     if not _has_local_commit(checkout_dir, base_commit_sha, env):
+        # Attempt shallow fetch of base_commit_sha so diverged commits on other refs can be
+        # verified by merge-base when a common ancestor lies within fetch_depth.
+        fetch_base_cmd = [
+            "git",
+            "-C",
+            str(checkout_dir),
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "credential.helper=",
+            "-c",
+            f"protocol.file.allow={'always' if allow_file_protocol else 'never'}",
+            "fetch",
+            f"--depth={max(2, fetch_depth)}",
+            "--no-tags",
+            "origin",
+            base_commit_sha,
+        ]
+        _run_cancellable_process(
+            fetch_base_cmd,
+            env=env,
+            timeout_seconds=timeout_seconds,
+            cancel_check=cancel_check,
+            deadline_monotonic=deadline_monotonic,
+        )
+
+    if not _has_local_commit(checkout_dir, base_commit_sha, env):
         return GitDiffResult(
             is_ancestor=False,
             history_available=False,
@@ -598,13 +804,36 @@ def compute_incremental_git_diff(
         check=False,
     )
     if anc_proc.returncode == 1:
-        if _is_shallow_repo(checkout_dir, env):
-            # In a shallow clone, merge-base may fail if the merge base lies deeper;
-            # treat conservatively as non_ancestor_or_shallow unless full history confirmed.
+        mb_proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(checkout_dir),
+                "merge-base",
+                base_commit_sha,
+                target_commit_sha,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            shell=False,
+            env=env,
+            check=False,
+        )
+        if mb_proc.returncode == 0 and mb_proc.stdout.strip():
+            # Proven common ancestor exists within fetched history, so base is non-ancestor.
             return GitDiffResult(
                 is_ancestor=False,
                 history_available=True,
                 fallback_reason="non_ancestor_commit",
+            )
+        if _is_shallow_repo(checkout_dir, env):
+            return GitDiffResult(
+                is_ancestor=False,
+                history_available=False,
+                fallback_reason="history_unavailable",
             )
         return GitDiffResult(
             is_ancestor=False,

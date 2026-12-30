@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from repolens_api.ai.embeddings import (
+    EMBEDDING_INPUT_FORMAT_VERSION,
     EmbeddingDocumentRequest,
     EmbeddingProvider,
     build_embedding_cache_key,
@@ -190,6 +191,7 @@ class EmbeddingPipeline:
                     input_text=formatted,
                     task_type=provider.document_task_type,
                     provider_name=provider.provider_name,
+                    input_format_version=EMBEDDING_INPUT_FORMAT_VERSION,
                 )
                 prepared.append((chunk, formatted, input_hash))
                 if input_hash not in unique_by_hash:

@@ -19,6 +19,7 @@ from repolens_api.db.models import (
     CodeChunk,
     EmbeddingJob,
     IndexedFile,
+    Repository,
     SnapshotEmbeddingState,
 )
 
@@ -84,6 +85,14 @@ def create_embedding_job(
     max_attempts: int,
 ) -> EmbeddingJob:
     """Create a queued embedding job, rejecting duplicate active jobs for the same space."""
+    repo = session.scalar(
+        select(Repository).where(Repository.id == repository_id).with_for_update()
+    )
+    if repo is None:
+        raise NotFoundError(
+            f"Repository '{repository_id}' was not found.",
+            code="repository_not_found",
+        )
     now = utcnow()
     total_chunks = int(
         session.scalar(select(func.count(CodeChunk.id)).where(CodeChunk.snapshot_id == snapshot_id))
@@ -640,7 +649,12 @@ def persist_chunk_embeddings_batch(
                 :model_name, :dimensions, :config_version, :input_hash,
                 CAST(:embedding AS vector), :token_count, :created_at
             )
-            ON CONFLICT ON CONSTRAINT uq_chunk_embeddings_space DO NOTHING
+            ON CONFLICT ON CONSTRAINT uq_chunk_embeddings_space DO UPDATE
+            SET input_hash = EXCLUDED.input_hash,
+                embedding = EXCLUDED.embedding,
+                token_count = EXCLUDED.token_count,
+                created_at = EXCLUDED.created_at
+            WHERE chunk_embeddings.input_hash IS DISTINCT FROM EXCLUDED.input_hash
             """
         ),
         payload,

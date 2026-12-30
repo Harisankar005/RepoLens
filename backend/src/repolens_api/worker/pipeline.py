@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from repolens_api.ai.embeddings import (
-    SUPPORTED_GEMINI_EMBEDDING_MODELS,
+    EMBEDDING_INPUT_FORMAT_VERSION,
     build_embedding_cache_key,
     format_chunk_for_embedding,
+    resolve_document_task_type,
+    resolve_max_input_chars,
 )
 from repolens_api.core.config import Settings
 from repolens_api.core.exceptions import (
@@ -49,6 +51,7 @@ from repolens_api.graph import (
     build_snapshot_dependency_graph,
     parse_go_module_path,
 )
+from repolens_api.graph.ast_hints import DEPENDENCY_EXTRACTOR_VERSION
 from repolens_api.indexing import (
     ChunkConfig,
     ExtractedSymbol,
@@ -57,6 +60,8 @@ from repolens_api.indexing import (
     detect_language,
     parse_source_bytes,
 )
+from repolens_api.indexing.chunker import CHUNKER_RULES_VERSION
+from repolens_api.indexing.languages import get_language_rules_fingerprint
 from repolens_api.ingestion import (
     CanonicalGitHubRepo,
     ClonedRepository,
@@ -64,12 +69,14 @@ from repolens_api.ingestion import (
     GitCloneError,
     GitCloner,
     GitDiffResult,
+    checkout_target_commit,
     compute_incremental_git_diff,
     discover_eligible_files,
     isolated_temp_workspace,
     validate_git_ref,
     validate_github_url,
 )
+from repolens_api.ingestion.file_filter import get_file_eligibility_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +151,78 @@ def _sanitize_error(exc: Exception) -> tuple[str, str, bool]:
         f"Indexing failed due to an internal worker error ({type(exc).__name__}).",
         True,
     )
+
+
+def build_indexing_compatibility_config(settings: Settings) -> dict[str, Any]:
+    """Build full indexing compatibility fingerprint stored in snapshot.chunk_config."""
+    return {
+        "max_chars": settings.chunk_max_chars,
+        "min_chars": settings.chunk_min_chars,
+        "overlap_chars": settings.chunk_overlap_chars,
+        "parser_config_version": settings.parser_config_version,
+        "chunker_version": CHUNKER_RULES_VERSION,
+        "language_rules_hash": get_language_rules_fingerprint(),
+        "file_eligibility_hash": get_file_eligibility_fingerprint(),
+        "dependency_extractor_version": DEPENDENCY_EXTRACTOR_VERSION,
+        "max_file_count": settings.max_file_count,
+        "max_file_size_bytes": settings.max_file_size_bytes,
+        "max_total_indexed_bytes": settings.max_total_indexed_bytes,
+    }
+
+
+def _count_reusable_embeddings_impl(
+    *,
+    db: Database,
+    settings: Settings,
+    repo_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+    chunks: list[ChunkPersistInput],
+    files: list[FilePersistInput],
+) -> int:
+    """Count chunks whose exact cache key already exists in compatible chunk_embeddings."""
+    if not chunks:
+        return 0
+    lang_by_path = {f.path: f.language for f in files}
+    max_chars = resolve_max_input_chars(settings.embedding_model)
+    task_type = resolve_document_task_type(settings.embedding_model)
+    chunk_hashes: list[str] = []
+    for ch in chunks:
+        formatted = format_chunk_for_embedding(
+            ChunkForEmbedding(
+                chunk_id=snapshot_id,  # unused by format_chunk_for_embedding
+                snapshot_id=snapshot_id,
+                repository_id=repo_id,
+                file_path=ch.file_path,
+                language=lang_by_path.get(ch.file_path, "unknown"),
+                chunk_type=ch.chunk_type,
+                qualified_name=ch.qualified_name,
+                start_line=ch.start_line,
+                end_line=ch.end_line,
+                source_text=ch.source_text,
+            ),
+            model_name=settings.embedding_model,
+            max_input_chars=max_chars,
+        )
+        chunk_hashes.append(
+            build_embedding_cache_key(
+                model_name=settings.embedding_model,
+                dimensions=settings.embedding_dimensions,
+                config_version=settings.embedding_config_version,
+                input_text=formatted,
+                task_type=task_type,
+                provider_name=settings.embedding_provider,
+                input_format_version=EMBEDDING_INPUT_FORMAT_VERSION,
+            )
+        )
+    with db.session_scope() as session:
+        cached = find_existing_cached_hashes(
+            session,
+            input_hashes=chunk_hashes,
+            model_name=settings.embedding_model,
+            dimensions=settings.embedding_dimensions,
+            config_version=settings.embedding_config_version,
+        )
+    return sum(1 for h in chunk_hashes if h in cached)
 
 
 def _consume_background_exception(task: asyncio.Task[PipelineExecutionResult]) -> None:
@@ -347,49 +426,14 @@ class IndexingPipeline:
         files: list[FilePersistInput],
     ) -> int:
         """Count chunks whose exact cache key already exists in compatible chunk_embeddings."""
-        if not chunks:
-            return 0
-        lang_by_path = {f.path: f.language for f in files}
-        spec = SUPPORTED_GEMINI_EMBEDDING_MODELS.get(self._settings.embedding_model)
-        max_chars = spec.max_input_chars if spec is not None else 7500
-        task_type = "RETRIEVAL_DOCUMENT" if (spec is None or spec.supports_task_type) else "none"
-        chunk_hashes: list[str] = []
-        for ch in chunks:
-            formatted = format_chunk_for_embedding(
-                ChunkForEmbedding(
-                    chunk_id=snapshot_id,  # unused by format_chunk_for_embedding
-                    snapshot_id=snapshot_id,
-                    repository_id=repo_id,
-                    file_path=ch.file_path,
-                    language=lang_by_path.get(ch.file_path, "unknown"),
-                    chunk_type=ch.chunk_type,
-                    qualified_name=ch.qualified_name,
-                    start_line=ch.start_line,
-                    end_line=ch.end_line,
-                    source_text=ch.source_text,
-                ),
-                model_name=self._settings.embedding_model,
-                max_input_chars=max_chars,
-            )
-            chunk_hashes.append(
-                build_embedding_cache_key(
-                    model_name=self._settings.embedding_model,
-                    dimensions=self._settings.embedding_dimensions,
-                    config_version=self._settings.embedding_config_version,
-                    input_text=formatted,
-                    task_type=task_type,
-                    provider_name=self._settings.embedding_provider,
-                )
-            )
-        with self._db.session_scope() as session:
-            cached = find_existing_cached_hashes(
-                session,
-                input_hashes=chunk_hashes,
-                model_name=self._settings.embedding_model,
-                dimensions=self._settings.embedding_dimensions,
-                config_version=self._settings.embedding_config_version,
-            )
-        return sum(1 for h in chunk_hashes if h in cached)
+        return _count_reusable_embeddings_impl(
+            db=self._db,
+            settings=self._settings,
+            repo_id=repo_id,
+            snapshot_id=snapshot_id,
+            chunks=chunks,
+            files=files,
+        )
 
     def _execute_sync(self, control: AttemptControl) -> PipelineExecutionResult:
         started_at = utcnow()
@@ -399,6 +443,7 @@ class IndexingPipeline:
             overlap_chars=self._settings.chunk_overlap_chars,
             parser_config_version=self._settings.parser_config_version,
         )
+        compat_cfg = build_indexing_compatibility_config(self._settings)
 
         with self._db.session_scope() as session:
             job = get_job(session, control.job_id)
@@ -415,6 +460,7 @@ class IndexingPipeline:
             repo_id = job.repository_id
             canonical_url = job.repository.canonical_url
             requested_ref = job.requested_ref
+            target_commit_sha = job.target_commit_sha
             requested_mode = job.indexing_mode
             latest_snap_id = job.repository.latest_snapshot_id
             base_snap: Snapshot | None = (
@@ -440,15 +486,23 @@ class IndexingPipeline:
 
         fallback_reason: str | None = None
         can_try_incremental = False
+        chunk_only_keys = (
+            "max_chars",
+            "min_chars",
+            "overlap_chars",
+            "parser_config_version",
+            "chunker_version",
+        )
         if requested_mode == "full":
             fallback_reason = "forced_full"
         elif base_snap_id is None or base_commit_sha is None:
             fallback_reason = "no_previous_snapshot"
-        elif (
-            base_parser_ver != chunk_cfg.parser_config_version
-            or base_chunk_cfg != chunk_cfg.to_dict()
+        elif base_parser_ver != chunk_cfg.parser_config_version or any(
+            (base_chunk_cfg or {}).get(k) != compat_cfg.get(k) for k in chunk_only_keys
         ):
             fallback_reason = "incompatible_chunk_config"
+        elif base_chunk_cfg != compat_cfg:
+            fallback_reason = "incompatible_indexing_config"
         elif not base_scc_computed:
             fallback_reason = "legacy_base_snapshot_missing_scc"
         else:
@@ -480,6 +534,21 @@ class IndexingPipeline:
                         canonical_repo,
                         workspace,
                         branch_or_ref=validated_ref,
+                        cancel_check=_cancel_cb,
+                        deadline_monotonic=control.deadline_monotonic,
+                    )
+
+                if (
+                    target_commit_sha is not None
+                    and cloned.commit_sha.lower() != target_commit_sha.lower()
+                ):
+                    cloned = checkout_target_commit(
+                        cloned,
+                        target_commit_sha=target_commit_sha,
+                        branch_or_ref=validated_ref,
+                        fetch_depth=self._settings.incremental_git_fetch_depth,
+                        timeout_seconds=self._settings.clone_timeout_seconds,
+                        max_repo_size_bytes=self._settings.max_repo_size_bytes,
                         cancel_check=_cancel_cb,
                         deadline_monotonic=control.deadline_monotonic,
                     )
@@ -957,7 +1026,7 @@ class IndexingPipeline:
                         commit_sha=cloned.commit_sha,
                         branch_or_ref=cloned.resolved_ref,
                         parser_config_version=chunk_cfg.parser_config_version,
-                        chunk_config=chunk_cfg.to_dict(),
+                        chunk_config=compat_cfg,
                         started_at=started_at,
                         clone_duration_ms=cloned.clone_duration_ms,
                         parse_duration_ms=parse_duration_ms,

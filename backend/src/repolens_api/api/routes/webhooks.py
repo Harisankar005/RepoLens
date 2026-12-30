@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import uuid
@@ -24,11 +26,25 @@ from repolens_api.db.webhook_store import (
     list_webhook_deliveries,
     verify_github_signature,
 )
+from repolens_api.ingestion import (
+    CanonicalGitHubRepo,
+    resolve_remote_branch_head,
+    validate_git_ref,
+    validate_github_url,
+)
 from repolens_api.worker.queue import RedisJobQueue
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["webhooks"])
+
+
+def resolve_remote_branch_head_for_webhook(
+    repo: CanonicalGitHubRepo,
+    branch: str,
+) -> str | None:
+    """Resolve current remote branch head outside DB transactions (injectable in tests)."""
+    return resolve_remote_branch_head(repo, branch, timeout_seconds=3.0)
 
 
 @router.post(
@@ -53,26 +69,32 @@ async def receive_github_webhook(
 
     content_length = request.headers.get("content-length")
     if content_length is not None:
-        try:
-            if int(content_length) > settings.webhook_max_payload_bytes:
-                raise RepoLensError(
-                    "Webhook payload exceeds maximum allowed size.",
-                    code="payload_too_large",
-                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                )
-        except ValueError as exc:
-            raise ValidationError(
+        cl_stripped = content_length.strip()
+        if not cl_stripped or not cl_stripped.isascii() or not cl_stripped.isdigit():
+            raise RepoLensError(
                 "Invalid Content-Length header.",
                 code="invalid_content_length",
-            ) from exc
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        if int(cl_stripped) > settings.webhook_max_payload_bytes:
+            raise RepoLensError(
+                "Webhook payload exceeds maximum allowed size.",
+                code="payload_too_large",
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            )
 
-    raw_body = await request.body()
-    if len(raw_body) > settings.webhook_max_payload_bytes:
-        raise RepoLensError(
-            "Webhook payload exceeds maximum allowed size.",
-            code="payload_too_large",
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-        )
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > settings.webhook_max_payload_bytes:
+            raise RepoLensError(
+                "Webhook payload exceeds maximum allowed size.",
+                code="payload_too_large",
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            )
+        buf.extend(chunk)
+    raw_body = bytes(buf)
 
     secret = settings.github_webhook_secret.get_secret_value().strip()  # type: ignore[union-attr]
     sig_header = request.headers.get("x-hub-signature-256")
@@ -114,6 +136,29 @@ async def receive_github_webhook(
             code="malformed_webhook_payload",
         )
 
+    remote_head_sha: str | None = None
+    if event_type == "push":
+        raw_ref = parsed_payload.get("ref")
+        repo_obj = parsed_payload.get("repository")
+        if (
+            isinstance(raw_ref, str)
+            and raw_ref.startswith("refs/heads/")
+            and isinstance(repo_obj, dict)
+            and isinstance(repo_obj.get("full_name"), str)
+            and "/" in str(repo_obj.get("full_name"))
+        ):
+            with contextlib.suppress(ValidationError):
+                branch_candidate = validate_git_ref(raw_ref[len("refs/heads/") :])
+                if branch_candidate is not None:
+                    canonical_repo = validate_github_url(
+                        f"https://github.com/{str(repo_obj['full_name']).strip()}"
+                    )
+                    remote_head_sha = await asyncio.to_thread(
+                        resolve_remote_branch_head_for_webhook,
+                        canonical_repo,
+                        branch_candidate,
+                    )
+
     result = await db.run_in_session(
         lambda session: ingest_github_webhook_event(
             session,
@@ -121,6 +166,7 @@ async def receive_github_webhook(
             event_type=event_type,
             raw_payload=parsed_payload,
             max_attempts=settings.job_max_attempts,
+            remote_head_sha=remote_head_sha,
         )
     )
 

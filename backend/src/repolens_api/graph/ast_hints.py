@@ -12,6 +12,8 @@ import tree_sitter as ts
 from repolens_api.graph.models import EdgeType, RawDependencyHint
 from repolens_api.indexing.parser import ExtractedSymbol, ParsedAstResult, compute_line_span
 
+DEPENDENCY_EXTRACTOR_VERSION = "graph-hints-v2"
+
 _PY_BUILTINS: frozenset[str] = frozenset(dir(builtins)) | {
     "self",
     "cls",

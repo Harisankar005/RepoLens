@@ -77,6 +77,39 @@ def _parse_commit_timestamp(raw_payload: dict[str, Any]) -> datetime | None:
     return dt.astimezone(UTC)
 
 
+def _duplicate_result(existing: WebhookDelivery) -> WebhookIngestionResult:
+    """Return an idempotent duplicate receipt for an already-persisted delivery."""
+    return WebhookIngestionResult(
+        delivery_id=existing.delivery_id,
+        event_type=existing.event_type,
+        status="duplicate",
+        status_reason="delivery_already_processed",
+        repository_id=existing.repository_id,
+        indexing_job_id=existing.indexing_job_id,
+        enqueue_job_id=None,
+        coalesced=False,
+    )
+
+
+def _persist_delivery_idempotently(
+    session: Session,
+    delivery: WebhookDelivery,
+) -> WebhookDelivery | None:
+    """Insert delivery inside a savepoint; return existing row if delivery_id conflicted."""
+    try:
+        with session.begin_nested():
+            session.add(delivery)
+            session.flush()
+        return None
+    except IntegrityError:
+        existing = session.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.delivery_id == delivery.delivery_id)
+        )
+        if existing is not None:
+            return existing
+        raise
+
+
 def _sanitize_webhook_metadata(
     raw_payload: dict[str, Any],
     *,
@@ -84,6 +117,7 @@ def _sanitize_webhook_metadata(
     branch_ref: str | None,
     before_sha: str | None,
     after_sha: str | None,
+    remote_head_sha: str | None = None,
 ) -> dict[str, Any]:
     """Persist only minimal, non-secret audit metadata (never untrusted clone URLs)."""
     sender = raw_payload.get("sender")
@@ -94,7 +128,7 @@ def _sanitize_webhook_metadata(
     )
     commits = raw_payload.get("commits")
     commit_count = len(commits) if isinstance(commits, list) else 0
-    return {
+    meta: dict[str, Any] = {
         "repository_full_name": full_name,
         "branch_ref": branch_ref,
         "before_sha": before_sha,
@@ -102,6 +136,9 @@ def _sanitize_webhook_metadata(
         "commit_count": commit_count,
         "sender_login": sender_login,
     }
+    if remote_head_sha is not None:
+        meta["remote_head_sha"] = remote_head_sha
+    return meta
 
 
 def _extract_canonical_repo_full_name(raw_payload: dict[str, Any]) -> str:
@@ -128,23 +165,29 @@ def ingest_github_webhook_event(
     event_type: str,
     raw_payload: dict[str, Any],
     max_attempts: int,
+    remote_head_sha: str | None = None,
 ) -> WebhookIngestionResult:
-    """Validate, deduplicate, persist, and coalesce a verified GitHub webhook delivery."""
+    """Validate, deduplicate, persist, and coalesce a verified GitHub webhook delivery.
+
+    Ordering & replay notes:
+    - Git commit timestamps (`head_commit.timestamp`) are stored for audit only and are NEVER
+      used for push-event ordering (rebases/cherry-picks/clock skew legitimately carry older
+      commit timestamps).
+    - When `remote_head_sha` is verified from the remote branch head, any push whose `after_sha`
+      does not match `remote_head_sha` is stale (`out_of_order`), while any push matching
+      `remote_head_sha` (including force pushes or resets to an older commit) is authoritative.
+    - When `remote_head_sha` is unavailable (offline/timeout), chain continuity (`before_sha` vs
+      known head) distinguishes delayed deliveries from legitimate branch resets.
+    - Limitation: GitHub's `X-Hub-Signature-256` signs the body, not `X-GitHub-Delivery`;
+      delivery-ID deduplication stops identical redeliveries, while canonical-URL pinning,
+      remote-head checks, and `already_at_target_commit` neutralise replayed stale bodies.
+    """
     now = utcnow()
     existing_delivery = session.scalar(
         select(WebhookDelivery).where(WebhookDelivery.delivery_id == delivery_id)
     )
     if existing_delivery is not None:
-        return WebhookIngestionResult(
-            delivery_id=delivery_id,
-            event_type=existing_delivery.event_type,
-            status="duplicate",
-            status_reason="delivery_already_processed",
-            repository_id=existing_delivery.repository_id,
-            indexing_job_id=existing_delivery.indexing_job_id,
-            enqueue_job_id=None,
-            coalesced=False,
-        )
+        return _duplicate_result(existing_delivery)
 
     if event_type == "ping":
         full_name = "unknown/unknown"
@@ -163,8 +206,9 @@ def ingest_github_webhook_event(
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        conflict = _persist_delivery_idempotently(session, delivery)
+        if conflict is not None:
+            return _duplicate_result(conflict)
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type="ping",
@@ -193,8 +237,9 @@ def ingest_github_webhook_event(
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        conflict = _persist_delivery_idempotently(session, delivery)
+        if conflict is not None:
+            return _duplicate_result(conflict)
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type=event_type,
@@ -221,12 +266,23 @@ def ingest_github_webhook_event(
     before_sha = str(raw_before).strip().lower() if isinstance(raw_before, str) else None
     after_sha = str(raw_after).strip().lower() if isinstance(raw_after, str) else None
     commit_ts = _parse_commit_timestamp(raw_payload)
+    normalized_remote_head = (
+        remote_head_sha.strip().lower()
+        if isinstance(remote_head_sha, str) and _SHA_HEX_RE.match(remote_head_sha.strip())
+        else None
+    )
 
     repo = session.scalar(
         select(Repository)
         .where(Repository.canonical_url == canonical_repo.canonical_url)
         .with_for_update()
     )
+    if repo is not None:
+        existing_after_lock = session.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.delivery_id == delivery_id)
+        )
+        if existing_after_lock is not None:
+            return _duplicate_result(existing_after_lock)
 
     if not raw_ref.startswith("refs/heads/"):
         delivery = WebhookDelivery(
@@ -251,8 +307,9 @@ def ingest_github_webhook_event(
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        conflict = _persist_delivery_idempotently(session, delivery)
+        if conflict is not None:
+            return _duplicate_result(conflict)
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type="push",
@@ -299,8 +356,9 @@ def ingest_github_webhook_event(
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        conflict = _persist_delivery_idempotently(session, delivery)
+        if conflict is not None:
+            return _duplicate_result(conflict)
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type="push",
@@ -335,8 +393,9 @@ def ingest_github_webhook_event(
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        conflict = _persist_delivery_idempotently(session, delivery)
+        if conflict is not None:
+            return _duplicate_result(conflict)
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type="push",
@@ -371,8 +430,9 @@ def ingest_github_webhook_event(
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        conflict = _persist_delivery_idempotently(session, delivery)
+        if conflict is not None:
+            return _duplicate_result(conflict)
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type="push",
@@ -384,48 +444,76 @@ def ingest_github_webhook_event(
             coalesced=False,
         )
 
-    # Out-of-order and delayed push detection:
-    # 1. Check if after_sha was already superseded by a newer completed snapshot.
-    older_snap = session.scalar(
-        select(Snapshot.id).where(
-            Snapshot.repository_id == repo.id,
-            Snapshot.commit_sha == after_sha,
-            Snapshot.status == "completed",
-            Snapshot.id != repo.latest_snapshot_id,
-        )
+    latest_snap = (
+        session.get(Snapshot, repo.latest_snapshot_id)
+        if repo.latest_snapshot_id is not None
+        else None
     )
-    # 2. Check prior accepted/coalesced deliveries on the same branch for timestamp inversion.
-    superseding_delivery = session.scalar(
-        select(WebhookDelivery.id)
+    queued_job = session.scalar(
+        select(IndexingJob)
         .where(
-            WebhookDelivery.repository_id == repo.id,
-            WebhookDelivery.event_type == "push",
-            WebhookDelivery.branch_ref == branch,
-            WebhookDelivery.status.in_(["accepted", "coalesced"]),
-            WebhookDelivery.before_sha == after_sha,
+            IndexingJob.repository_id == repo.id,
+            IndexingJob.status == "queued",
         )
-        .limit(1)
+        .with_for_update()
     )
-    newer_timestamp_delivery = None
-    if commit_ts is not None:
-        newer_timestamp_delivery = session.scalar(
+
+    # Push-event ordering verification:
+    # 1) Authoritative remote head check when available (handles resets/force pushes cleanly).
+    # 2) Offline fallback via commit-chain continuity (never commit timestamps).
+    out_of_order_reason: str | None = None
+    if normalized_remote_head is not None:
+        if after_sha != normalized_remote_head:
+            out_of_order_reason = "superseded_by_remote_head"
+    else:
+        latest_accepted = session.scalar(
+            select(WebhookDelivery)
+            .where(
+                WebhookDelivery.repository_id == repo.id,
+                WebhookDelivery.event_type == "push",
+                WebhookDelivery.branch_ref == branch,
+                WebhookDelivery.status.in_(["accepted", "coalesced"]),
+            )
+            .order_by(desc(WebhookDelivery.received_at), desc(WebhookDelivery.id))
+            .limit(1)
+        )
+        superseding_delivery = session.scalar(
             select(WebhookDelivery.id)
             .where(
                 WebhookDelivery.repository_id == repo.id,
                 WebhookDelivery.event_type == "push",
                 WebhookDelivery.branch_ref == branch,
                 WebhookDelivery.status.in_(["accepted", "coalesced"]),
-                WebhookDelivery.commit_timestamp.is_not(None),
-                WebhookDelivery.commit_timestamp > commit_ts,
+                WebhookDelivery.before_sha == after_sha,
+                WebhookDelivery.after_sha != after_sha,
             )
             .limit(1)
         )
+        older_snap = session.scalar(
+            select(Snapshot.id)
+            .where(
+                Snapshot.repository_id == repo.id,
+                Snapshot.commit_sha == after_sha,
+                Snapshot.status == "completed",
+                Snapshot.id != repo.latest_snapshot_id,
+            )
+            .limit(1)
+        )
+        known_heads: set[str] = set()
+        if latest_snap is not None and latest_snap.status == "completed":
+            known_heads.add(latest_snap.commit_sha.lower())
+        if latest_accepted is not None and latest_accepted.after_sha:
+            known_heads.add(latest_accepted.after_sha.lower())
+        if queued_job is not None and queued_job.target_commit_sha:
+            known_heads.add(queued_job.target_commit_sha.lower())
 
-    if (
-        older_snap is not None
-        or superseding_delivery is not None
-        or newer_timestamp_delivery is not None
-    ):
+        is_reset_from_current_head = bool(before_sha and before_sha in known_heads)
+        if (superseding_delivery is not None or older_snap is not None) and (
+            not is_reset_from_current_head
+        ):
+            out_of_order_reason = "superseded_by_newer_commit"
+
+    if out_of_order_reason is not None:
         delivery = WebhookDelivery(
             delivery_id=delivery_id,
             event_type="push",
@@ -437,44 +525,77 @@ def ingest_github_webhook_event(
             commit_timestamp=commit_ts,
             signature_verified=True,
             status="out_of_order",
-            status_reason="superseded_by_newer_commit",
+            status_reason=out_of_order_reason,
             payload_json=_sanitize_webhook_metadata(
                 raw_payload,
                 full_name=full_name,
                 branch_ref=branch,
                 before_sha=before_sha,
                 after_sha=after_sha,
+                remote_head_sha=normalized_remote_head,
             ),
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        conflict = _persist_delivery_idempotently(session, delivery)
+        if conflict is not None:
+            return _duplicate_result(conflict)
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type="push",
             status="out_of_order",
-            status_reason="superseded_by_newer_commit",
+            status_reason=out_of_order_reason,
             repository_id=repo.id,
             indexing_job_id=None,
             enqueue_job_id=None,
             coalesced=False,
         )
 
-    # Coalesce into an existing queued job for this repository if present.
-    queued_job = session.scalar(
-        select(IndexingJob)
-        .where(
-            IndexingJob.repository_id == repo.id,
-            IndexingJob.status == "queued",
-        )
-        .with_for_update()
-    )
+    # Coalesce into an existing queued job while preserving manual historical-ref & full-rebuild
+    # requests.
     if queued_job is not None:
-        queued_job.requested_ref = branch
-        queued_job.target_commit_sha = after_sha
-        queued_job.coalesced_count += 1
-        queued_job.updated_at = now
+        if (
+            queued_job.trigger_source == "manual"
+            and queued_job.requested_ref is not None
+            and queued_job.requested_ref != branch
+        ):
+            delivery = WebhookDelivery(
+                delivery_id=delivery_id,
+                event_type="push",
+                repository_id=repo.id,
+                repository_full_name=full_name,
+                branch_ref=branch,
+                before_sha=before_sha[:64] if before_sha else None,
+                after_sha=after_sha[:64],
+                commit_timestamp=commit_ts,
+                signature_verified=True,
+                status="ignored",
+                status_reason="manual_ref_job_queued",
+                payload_json=_sanitize_webhook_metadata(
+                    raw_payload,
+                    full_name=full_name,
+                    branch_ref=branch,
+                    before_sha=before_sha,
+                    after_sha=after_sha,
+                    remote_head_sha=normalized_remote_head,
+                ),
+                received_at=now,
+                processed_at=now,
+            )
+            conflict = _persist_delivery_idempotently(session, delivery)
+            if conflict is not None:
+                return _duplicate_result(conflict)
+            return WebhookIngestionResult(
+                delivery_id=delivery_id,
+                event_type="push",
+                status="ignored",
+                status_reason="manual_ref_job_queued",
+                repository_id=repo.id,
+                indexing_job_id=None,
+                enqueue_job_id=None,
+                coalesced=False,
+            )
+
         delivery = WebhookDelivery(
             delivery_id=delivery_id,
             event_type="push",
@@ -494,12 +615,26 @@ def ingest_github_webhook_event(
                 branch_ref=branch,
                 before_sha=before_sha,
                 after_sha=after_sha,
+                remote_head_sha=normalized_remote_head,
             ),
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        try:
+            with session.begin_nested():
+                queued_job.requested_ref = branch
+                queued_job.target_commit_sha = after_sha
+                queued_job.coalesced_count += 1
+                queued_job.updated_at = now
+                session.add(delivery)
+                session.flush()
+        except IntegrityError:
+            existing_dup = session.scalar(
+                select(WebhookDelivery).where(WebhookDelivery.delivery_id == delivery_id)
+            )
+            if existing_dup is not None:
+                return _duplicate_result(existing_dup)
+            raise
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type="push",
@@ -511,16 +646,11 @@ def ingest_github_webhook_event(
             coalesced=True,
         )
 
-    # If already at latest commit and no running job exists, ignore cleanly.
+    # If already at target commit and no running job exists, ignore cleanly.
     running_job = session.scalar(
         select(IndexingJob.id)
         .where(IndexingJob.repository_id == repo.id, IndexingJob.status == "running")
         .limit(1)
-    )
-    latest_snap = (
-        session.get(Snapshot, repo.latest_snapshot_id)
-        if repo.latest_snapshot_id is not None
-        else None
     )
     if (
         running_job is None
@@ -546,12 +676,14 @@ def ingest_github_webhook_event(
                 branch_ref=branch,
                 before_sha=before_sha,
                 after_sha=after_sha,
+                remote_head_sha=normalized_remote_head,
             ),
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        conflict = _persist_delivery_idempotently(session, delivery)
+        if conflict is not None:
+            return _duplicate_result(conflict)
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type="push",
@@ -577,12 +709,44 @@ def ingest_github_webhook_event(
         created_at=now,
         updated_at=now,
     )
+    delivery = WebhookDelivery(
+        delivery_id=delivery_id,
+        event_type="push",
+        repository_id=repo.id,
+        repository_full_name=full_name,
+        branch_ref=branch,
+        before_sha=before_sha[:64] if before_sha else None,
+        after_sha=after_sha[:64],
+        commit_timestamp=commit_ts,
+        signature_verified=True,
+        status="accepted",
+        status_reason="queued_incremental_sync",
+        payload_json=_sanitize_webhook_metadata(
+            raw_payload,
+            full_name=full_name,
+            branch_ref=branch,
+            before_sha=before_sha,
+            after_sha=after_sha,
+            remote_head_sha=normalized_remote_head,
+        ),
+        received_at=now,
+        processed_at=now,
+    )
     try:
         with session.begin_nested():
             session.add(new_job)
             session.flush()
+            delivery.indexing_job_id = new_job.id
+            session.add(delivery)
+            session.flush()
+            new_job.webhook_delivery_id = delivery.id
+            session.flush()
     except IntegrityError:
-        # Rare race if another worker created a queued job concurrently; coalesce onto it.
+        existing_dup = session.scalar(
+            select(WebhookDelivery).where(WebhookDelivery.delivery_id == delivery_id)
+        )
+        if existing_dup is not None:
+            return _duplicate_result(existing_dup)
         queued_retry = session.scalar(
             select(IndexingJob)
             .where(IndexingJob.repository_id == repo.id, IndexingJob.status == "queued")
@@ -590,11 +754,7 @@ def ingest_github_webhook_event(
         )
         if queued_retry is None:
             raise
-        queued_retry.requested_ref = branch
-        queued_retry.target_commit_sha = after_sha
-        queued_retry.coalesced_count += 1
-        queued_retry.updated_at = now
-        delivery = WebhookDelivery(
+        coalesce_delivery = WebhookDelivery(
             delivery_id=delivery_id,
             event_type="push",
             repository_id=repo.id,
@@ -613,12 +773,18 @@ def ingest_github_webhook_event(
                 branch_ref=branch,
                 before_sha=before_sha,
                 after_sha=after_sha,
+                remote_head_sha=normalized_remote_head,
             ),
             received_at=now,
             processed_at=now,
         )
-        session.add(delivery)
-        session.flush()
+        with session.begin_nested():
+            queued_retry.requested_ref = branch
+            queued_retry.target_commit_sha = after_sha
+            queued_retry.coalesced_count += 1
+            queued_retry.updated_at = now
+            session.add(coalesce_delivery)
+            session.flush()
         return WebhookIngestionResult(
             delivery_id=delivery_id,
             event_type="push",
@@ -629,34 +795,6 @@ def ingest_github_webhook_event(
             enqueue_job_id=queued_retry.id,
             coalesced=True,
         )
-
-    delivery = WebhookDelivery(
-        delivery_id=delivery_id,
-        event_type="push",
-        repository_id=repo.id,
-        repository_full_name=full_name,
-        branch_ref=branch,
-        before_sha=before_sha[:64] if before_sha else None,
-        after_sha=after_sha[:64],
-        commit_timestamp=commit_ts,
-        signature_verified=True,
-        status="accepted",
-        status_reason="queued_incremental_sync",
-        indexing_job_id=new_job.id,
-        payload_json=_sanitize_webhook_metadata(
-            raw_payload,
-            full_name=full_name,
-            branch_ref=branch,
-            before_sha=before_sha,
-            after_sha=after_sha,
-        ),
-        received_at=now,
-        processed_at=now,
-    )
-    session.add(delivery)
-    session.flush()
-    new_job.webhook_delivery_id = delivery.id
-    session.flush()
 
     return WebhookIngestionResult(
         delivery_id=delivery_id,

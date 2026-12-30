@@ -21,6 +21,8 @@ from repolens_api.core.exceptions import ProviderError, ValidationError, sanitiz
 from repolens_api.db.embedding_store import ChunkForEmbedding
 from repolens_api.indexing.lexical import split_code_identifier
 
+EMBEDDING_INPUT_FORMAT_VERSION = "fmt-v1"
+
 
 @dataclass(frozen=True, slots=True)
 class EmbeddingModelSpec:
@@ -82,6 +84,18 @@ def validate_embedding_config(model_name: str, dimensions: int) -> EmbeddingMode
             code="invalid_embedding_dimensions",
         )
     return spec
+
+
+def resolve_document_task_type(model_name: str) -> str:
+    """Return the document task type string used in cache keys for a given model."""
+    spec = SUPPORTED_GEMINI_EMBEDDING_MODELS.get(model_name)
+    return "RETRIEVAL_DOCUMENT" if (spec is None or spec.supports_task_type) else "none"
+
+
+def resolve_max_input_chars(model_name: str) -> int:
+    """Return the maximum formatted input character budget for a given embedding model."""
+    spec = SUPPORTED_GEMINI_EMBEDDING_MODELS.get(model_name)
+    return spec.max_input_chars if spec is not None else 7500
 
 
 def l2_normalize(values: Sequence[float]) -> tuple[float, ...]:
@@ -176,8 +190,9 @@ def build_embedding_cache_key(
     input_text: str,
     task_type: str = "RETRIEVAL_DOCUMENT",
     provider_name: str = "gemini",
+    input_format_version: str = EMBEDDING_INPUT_FORMAT_VERSION,
 ) -> str:
-    """Compute SHA-256 cache key over input, model, dim, task type, provider, and config."""
+    """Compute SHA-256 cache key over input, format, model, dim, task type, provider, and config."""
     canonical = json.dumps(
         {
             "model_name": model_name,
@@ -185,6 +200,7 @@ def build_embedding_cache_key(
             "config_version": config_version,
             "task_type": task_type,
             "provider_name": provider_name,
+            "input_format_version": input_format_version,
             "input_text": input_text,
         },
         sort_keys=True,

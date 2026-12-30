@@ -140,6 +140,20 @@ def upsert_repository(
         return existing
 
 
+def _lock_repository_for_update(
+    session: Session,
+    repository_id: uuid.UUID,
+    *,
+    skip_locked: bool = False,
+) -> Repository | None:
+    """Acquire row lock on Repository first to enforce canonical lock ordering."""
+    return session.scalar(
+        select(Repository)
+        .where(Repository.id == repository_id)
+        .with_for_update(skip_locked=skip_locked)
+    )
+
+
 def create_indexing_job(
     session: Session,
     *,
@@ -152,12 +166,21 @@ def create_indexing_job(
     webhook_delivery_id: uuid.UUID | None = None,
 ) -> IndexingJob:
     """Create a queued indexing job, rejecting duplicate active jobs for the repository."""
+    repo = _lock_repository_for_update(session, repository_id)
+    if repo is None:
+        raise NotFoundError(
+            f"Repository '{repository_id}' was not found.",
+            code="repository_not_found",
+        )
+
     active = session.scalar(
         select(IndexingJob)
         .where(
             IndexingJob.repository_id == repository_id,
             IndexingJob.status.in_(["queued", "running"]),
         )
+        .order_by(asc(IndexingJob.created_at), asc(IndexingJob.id))
+        .with_for_update()
         .limit(1)
     )
     if active is not None:
@@ -190,9 +213,7 @@ def create_indexing_job(
     try:
         with session.begin_nested():
             session.add(job)
-            session.execute(
-                update(Repository).where(Repository.id == repository_id).values(updated_at=now)
-            )
+            repo.updated_at = now
             session.flush()
         return job
     except IntegrityError as exc:
@@ -246,6 +267,21 @@ def get_latest_job_for_repository(
     )
 
 
+def get_queued_job_for_repository(
+    session: Session,
+    repository_id: uuid.UUID,
+) -> IndexingJob | None:
+    """Return the single queued indexing job for a repository, if one exists."""
+    return session.scalar(
+        select(IndexingJob)
+        .where(
+            IndexingJob.repository_id == repository_id,
+            IndexingJob.status == "queued",
+        )
+        .limit(1)
+    )
+
+
 def claim_job(
     session: Session,
     *,
@@ -253,6 +289,12 @@ def claim_job(
     worker_id: str,
 ) -> IndexingJob | None:
     """Atomically claim a queued job for execution if ready and not cancelled."""
+    repo_id = session.scalar(select(IndexingJob.repository_id).where(IndexingJob.id == job_id))
+    if repo_id is None:
+        return None
+    if _lock_repository_for_update(session, repo_id) is None:
+        return None
+
     now = utcnow()
     job = session.scalar(
         select(IndexingJob)
@@ -261,7 +303,7 @@ def claim_job(
             IndexingJob.status == "queued",
             or_(IndexingJob.next_retry_at.is_(None), IndexingJob.next_retry_at <= now),
         )
-        .with_for_update(skip_locked=True)
+        .with_for_update()
     )
     if job is None:
         return None
@@ -282,6 +324,7 @@ def claim_job(
             IndexingJob.status == "running",
             IndexingJob.id != job.id,
         )
+        .with_for_update()
         .limit(1)
     )
     if other_running is not None:
@@ -398,6 +441,11 @@ def heartbeat_job(
 
 def request_job_cancellation(session: Session, *, job_id: uuid.UUID) -> IndexingJob:
     """Request cooperative cancellation (or cancel immediately if still queued)."""
+    repo_id = session.scalar(select(IndexingJob.repository_id).where(IndexingJob.id == job_id))
+    if repo_id is None:
+        raise NotFoundError(f"Indexing job '{job_id}' was not found.", code="job_not_found")
+    _lock_repository_for_update(session, repo_id)
+
     now = utcnow()
     job = session.scalar(select(IndexingJob).where(IndexingJob.id == job_id).with_for_update())
     if job is None:
@@ -510,6 +558,14 @@ def complete_no_change_job(
     if statement_timeout_ms is not None and statement_timeout_ms > 0:
         session.execute(text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}"))
 
+    repo_id = session.scalar(select(IndexingJob.repository_id).where(IndexingJob.id == job_id))
+    if repo_id is None:
+        raise StaleAttemptError(
+            f"No-change completion rejected: job '{job_id}' no longer exists.",
+            details={"job_id": str(job_id), "attempt_token": str(attempt_token)},
+        )
+    _lock_repository_for_update(session, repo_id)
+
     job = session.scalar(select(IndexingJob).where(IndexingJob.id == job_id).with_for_update())
     if job is None or job.status != "running" or job.attempt_token != attempt_token:
         raise StaleAttemptError(
@@ -553,6 +609,121 @@ def complete_no_change_job(
     return base_snap
 
 
+def _finalize_failed_or_retry_locked(
+    session: Session,
+    *,
+    repo: Repository,
+    job: IndexingJob,
+    error_code: str,
+    error_message: str,
+    retryable: bool,
+    backoff_base_seconds: float,
+    now: datetime,
+    clear_snapshot_on_retry: bool = False,
+) -> str:
+    """Resolve retry vs supersession/merge vs terminal failure under Repository+Job locks.
+
+    Because `uq_indexing_jobs_queued_repo` allows at most one queued job per repository while
+    another job is running, a retryable running job cannot move back to `queued` when a newer
+    queued job already exists. Instead:
+    - Compatible same-branch jobs are superseded by the newer queued job; if the failed job
+      was an explicit `full` rebuild on that branch, the queued job is upgraded to `full`
+      so the full-rebuild requirement is preserved.
+    - Incompatible historical-ref jobs (targeting a different ref from the queued job) fail
+      explicitly with `retry_blocked_by_queued_job` without corrupting the queued job's ref.
+    """
+    if job.cancel_requested:
+        job.status = "cancelled"
+        job.current_stage = "cancelled"
+        job.completed_at = now
+        job.attempt_token = None
+        job.worker_id = None
+        job.heartbeat_at = None
+        job.updated_at = now
+        return "cancelled"
+
+    if retryable and job.attempt_count < job.max_attempts:
+        queued_job = session.scalar(
+            select(IndexingJob)
+            .where(
+                IndexingJob.repository_id == job.repository_id,
+                IndexingJob.status == "queued",
+                IndexingJob.id != job.id,
+            )
+            .with_for_update()
+        )
+        if queued_job is None:
+            delay_seconds = backoff_base_seconds * (2 ** max(0, job.attempt_count - 1))
+            job.status = "queued"
+            job.current_stage = "queued"
+            if clear_snapshot_on_retry:
+                job.snapshot_id = None
+            job.attempt_token = None
+            job.worker_id = None
+            job.heartbeat_at = None
+            job.next_retry_at = now + timedelta(seconds=delay_seconds)
+            job.error_code = error_code
+            job.error_message = error_message[:1000]
+            job.retryable = True
+            job.updated_at = now
+            return "queued"
+
+        job_ref = job.requested_ref or repo.default_branch
+        queued_ref = queued_job.requested_ref or repo.default_branch
+        same_ref = (job_ref == queued_ref) or (
+            job.requested_ref is None and queued_job.trigger_source == "webhook"
+        )
+        if same_ref:
+            if job.indexing_mode == "full" and queued_job.indexing_mode != "full":
+                queued_job.indexing_mode = "full"
+            queued_job.coalesced_count += 1
+            queued_job.updated_at = now
+            job.status = "failed"
+            job.current_stage = "failed"
+            job.attempt_token = None
+            job.worker_id = None
+            job.heartbeat_at = None
+            job.next_retry_at = None
+            job.error_code = "superseded_by_queued_job"
+            job.error_message = (
+                f"Superseded by newer queued job '{queued_job.id}' after {error_code}: "
+                f"{error_message}"
+            )[:1000]
+            job.retryable = False
+            job.completed_at = now
+            job.updated_at = now
+            return "failed"
+
+        job.status = "failed"
+        job.current_stage = "failed"
+        job.attempt_token = None
+        job.worker_id = None
+        job.heartbeat_at = None
+        job.next_retry_at = None
+        job.error_code = "retry_blocked_by_queued_job"
+        job.error_message = (
+            f"Retry blocked by queued job '{queued_job.id}' for ref '{queued_job.requested_ref}' "
+            f"after {error_code}: {error_message}"
+        )[:1000]
+        job.retryable = False
+        job.completed_at = now
+        job.updated_at = now
+        return "failed"
+
+    job.status = "failed"
+    job.current_stage = "failed"
+    job.attempt_token = None
+    job.worker_id = None
+    job.heartbeat_at = None
+    job.next_retry_at = None
+    job.error_code = error_code
+    job.error_message = error_message[:1000]
+    job.retryable = retryable
+    job.completed_at = now
+    job.updated_at = now
+    return "failed"
+
+
 def mark_job_failed_or_retry(
     session: Session,
     *,
@@ -563,7 +734,14 @@ def mark_job_failed_or_retry(
     retryable: bool,
     backoff_base_seconds: float,
 ) -> str:
-    """Mark a running job for retry or failure only if attempt_token still owns it."""
+    """Mark a running job for retry, supersession, or failure only if attempt_token owns it."""
+    repo_id = session.scalar(select(IndexingJob.repository_id).where(IndexingJob.id == job_id))
+    if repo_id is None:
+        raise StaleAttemptError(f"Indexing job '{job_id}' no longer exists.")
+    repo = _lock_repository_for_update(session, repo_id)
+    if repo is None:
+        raise StaleAttemptError(f"Repository '{repo_id}' for job '{job_id}' no longer exists.")
+
     now = utcnow()
     job = session.scalar(select(IndexingJob).where(IndexingJob.id == job_id).with_for_update())
     if job is None:
@@ -579,45 +757,18 @@ def mark_job_failed_or_retry(
             },
         )
 
-    if job.cancel_requested:
-        job.status = "cancelled"
-        job.current_stage = "cancelled"
-        job.completed_at = now
-        job.attempt_token = None
-        job.worker_id = None
-        job.heartbeat_at = None
-        job.updated_at = now
-        session.flush()
-        return "cancelled"
-
-    if retryable and job.attempt_count < job.max_attempts:
-        delay_seconds = backoff_base_seconds * (2 ** max(0, job.attempt_count - 1))
-        job.status = "queued"
-        job.current_stage = "queued"
-        job.attempt_token = None
-        job.worker_id = None
-        job.heartbeat_at = None
-        job.next_retry_at = now + timedelta(seconds=delay_seconds)
-        job.error_code = error_code
-        job.error_message = error_message[:1000]
-        job.retryable = True
-        job.updated_at = now
-        session.flush()
-        return "queued"
-
-    job.status = "failed"
-    job.current_stage = "failed"
-    job.attempt_token = None
-    job.worker_id = None
-    job.heartbeat_at = None
-    job.next_retry_at = None
-    job.error_code = error_code
-    job.error_message = error_message[:1000]
-    job.retryable = retryable
-    job.completed_at = now
-    job.updated_at = now
+    outcome = _finalize_failed_or_retry_locked(
+        session,
+        repo=repo,
+        job=job,
+        error_code=error_code,
+        error_message=error_message,
+        retryable=retryable,
+        backoff_base_seconds=backoff_base_seconds,
+        now=now,
+    )
     session.flush()
-    return "failed"
+    return outcome
 
 
 def mark_job_cancelled(
@@ -628,6 +779,14 @@ def mark_job_cancelled(
     snapshot_id: uuid.UUID | None = None,
 ) -> None:
     """Finalize a cooperatively cancelled job only if attempt_token still owns it."""
+    repo_id = session.scalar(select(IndexingJob.repository_id).where(IndexingJob.id == job_id))
+    if repo_id is None:
+        raise StaleAttemptError(
+            f"Cancellation finalization rejected: job '{job_id}' no longer exists.",
+            details={"job_id": str(job_id), "attempt_token": str(attempt_token)},
+        )
+    _lock_repository_for_update(session, repo_id)
+
     now = utcnow()
     job = session.scalar(select(IndexingJob).where(IndexingJob.id == job_id).with_for_update())
     if job is None or job.status != "running" or job.attempt_token != attempt_token:
@@ -657,69 +816,63 @@ def recover_stale_jobs(
     stale_before: datetime,
     backoff_base_seconds: float,
 ) -> list[tuple[uuid.UUID, str]]:
-    """Recover running jobs whose worker heartbeat expired and invalidate stale attempt tokens."""
+    """Recover running jobs whose worker heartbeat expired without violating queued uniqueness."""
     now = utcnow()
-    stale_jobs = list(
-        session.scalars(
-            select(IndexingJob)
-            .where(
-                IndexingJob.status == "running",
-                IndexingJob.heartbeat_at.is_not(None),
-                IndexingJob.heartbeat_at < stale_before,
-            )
-            .with_for_update(skip_locked=True)
+    candidates = session.execute(
+        select(IndexingJob.id, IndexingJob.repository_id)
+        .where(
+            IndexingJob.status == "running",
+            IndexingJob.heartbeat_at.is_not(None),
+            IndexingJob.heartbeat_at < stale_before,
         )
-    )
+        .order_by(asc(IndexingJob.repository_id), asc(IndexingJob.created_at), asc(IndexingJob.id))
+    ).all()
+
     outcomes: list[tuple[uuid.UUID, str]] = []
-    for job in stale_jobs:
-        if job.snapshot_id is not None:
-            session.execute(
-                update(Snapshot)
-                .where(Snapshot.id == job.snapshot_id, Snapshot.status == "indexing")
-                .values(status="failed", completed_at=now)
+    for candidate_job_id, candidate_repo_id in candidates:
+        with session.begin_nested():
+            repo = _lock_repository_for_update(session, candidate_repo_id, skip_locked=True)
+            if repo is None:
+                continue
+            job = session.scalar(
+                select(IndexingJob)
+                .where(
+                    IndexingJob.id == candidate_job_id,
+                    IndexingJob.status == "running",
+                    IndexingJob.heartbeat_at.is_not(None),
+                    IndexingJob.heartbeat_at < stale_before,
+                )
+                .with_for_update()
             )
+            if job is None:
+                continue
 
-        if job.cancel_requested:
-            job.status = "cancelled"
-            job.current_stage = "cancelled"
-            job.completed_at = now
-            job.attempt_token = None
-            job.worker_id = None
-            job.heartbeat_at = None
-            job.updated_at = now
-            outcomes.append((job.id, "cancelled"))
-            continue
+            if job.snapshot_id is not None:
+                session.execute(
+                    update(Snapshot)
+                    .where(Snapshot.id == job.snapshot_id, Snapshot.status == "indexing")
+                    .values(status="failed", completed_at=now)
+                )
 
-        if job.attempt_count < job.max_attempts:
-            delay_seconds = backoff_base_seconds * (2 ** max(0, job.attempt_count - 1))
-            job.status = "queued"
-            job.current_stage = "queued"
-            job.snapshot_id = None
-            job.attempt_token = None
-            job.worker_id = None
-            job.heartbeat_at = None
-            job.next_retry_at = now + timedelta(seconds=delay_seconds)
-            job.error_code = "worker_stale_timeout"
-            job.error_message = "Worker heartbeat expired; job rescheduled for retry."
-            job.retryable = True
-            job.updated_at = now
-            outcomes.append((job.id, "queued"))
-        else:
-            job.status = "failed"
-            job.current_stage = "failed"
-            job.attempt_token = None
-            job.worker_id = None
-            job.heartbeat_at = None
-            job.completed_at = now
-            job.error_code = "worker_stale_timeout"
-            job.error_message = (
-                "Worker heartbeat expired and maximum retry attempts were exhausted."
+            has_retries_left = job.attempt_count < job.max_attempts
+            outcome = _finalize_failed_or_retry_locked(
+                session,
+                repo=repo,
+                job=job,
+                error_code="worker_stale_timeout",
+                error_message=(
+                    "Worker heartbeat expired; job rescheduled for retry."
+                    if has_retries_left
+                    else "Worker heartbeat expired and maximum retry attempts were exhausted."
+                ),
+                retryable=has_retries_left,
+                backoff_base_seconds=backoff_base_seconds,
+                now=now,
+                clear_snapshot_on_retry=True,
             )
-            job.retryable = False
-            job.updated_at = now
-            outcomes.append((job.id, "failed"))
+            session.flush()
+            outcomes.append((job.id, outcome))
 
-    session.flush()
     return outcomes
 
 
@@ -1073,13 +1226,14 @@ def publish_snapshot_and_complete_job(
 ) -> Snapshot:
     """Atomically verify job ownership & non-cancellation, publish snapshot, and complete job.
 
-    Locks the indexing_jobs row FOR UPDATE before creating any snapshot/file/chunk/symbol rows.
-    If ownership was lost or cancellation was requested, no snapshot is published and the
+    Locks Repository then IndexingJob FOR UPDATE before creating any snapshot/file/chunk/symbol
+    rows. If ownership was lost or cancellation was requested, no snapshot is published and the
     transaction is aborted cleanly.
     """
     if statement_timeout_ms is not None and statement_timeout_ms > 0:
         session.execute(text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}"))
 
+    _lock_repository_for_update(session, repository_id)
     job = session.scalar(select(IndexingJob).where(IndexingJob.id == job_id).with_for_update())
     if job is None or job.status != "running" or job.attempt_token != attempt_token:
         raise StaleAttemptError(
@@ -1375,6 +1529,12 @@ def set_snapshot_retention_protection(
     protected: bool,
 ) -> Snapshot:
     """Toggle explicit retention protection via SnapshotRetentionPin (keeps Snapshot immutable)."""
+    repo = _lock_repository_for_update(session, repository_id)
+    if repo is None:
+        raise NotFoundError(
+            f"Repository '{repository_id}' was not found.",
+            code="repository_not_found",
+        )
     snap = session.scalar(
         select(Snapshot).where(Snapshot.id == snapshot_id, Snapshot.repository_id == repository_id)
     )

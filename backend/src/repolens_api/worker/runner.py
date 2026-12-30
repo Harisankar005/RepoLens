@@ -30,6 +30,7 @@ from repolens_api.db.embedding_store import (
 from repolens_api.db.repository_store import (
     claim_job,
     get_job,
+    get_queued_job_for_repository,
     heartbeat_job,
     list_due_queued_jobs,
     recover_stale_jobs,
@@ -229,8 +230,30 @@ class IndexingWorkerRunner:
                 self._cancelled_jobs_cache.discard(msg.job_id)
                 await self._queue.clear_cancel_flag(msg.job_id)
                 await self._queue.ack_job(msg.message_id)
+                await self._wake_deferred_queued_job(finished_job_id=msg.job_id)
         finally:
             self._semaphore.release()
+
+    async def _wake_deferred_queued_job(self, *, finished_job_id: uuid.UUID) -> None:
+        """Clear dispatch guard on any queued sibling job waiting behind the finished run."""
+        try:
+
+            def _find_queued(session):  # type: ignore[no-untyped-def]
+                finished = get_job(session, finished_job_id)
+                if finished is None:
+                    return None
+                queued = get_queued_job_for_repository(session, finished.repository_id)
+                return queued.id if queued is not None else None
+
+            queued_id = await self._db.run_in_session(_find_queued)
+            if queued_id is not None:
+                with contextlib.suppress(RedisError):
+                    await self._queue.clear_dispatch_guard(queued_id)
+        except Exception:
+            logger.debug(
+                "Unable to check deferred queued sibling job",
+                extra={"finished_job_id": str(finished_job_id)},
+            )
 
     async def _maybe_enqueue_incremental_embedding(
         self,
