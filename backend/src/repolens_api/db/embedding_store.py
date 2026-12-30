@@ -573,27 +573,13 @@ def persist_chunk_embeddings_batch(
         return 0
 
     now = utcnow()
-    inserted = 0
+    payload: list[dict[str, object]] = []
     for r in rows:
         if len(r.vector) != r.dimensions:
             raise ValueError(
                 f"Vector dimension mismatch: expected {r.dimensions}, got {len(r.vector)}"
             )
-        result = session.execute(
-            text(
-                """
-                INSERT INTO chunk_embeddings (
-                    id, chunk_id, snapshot_id, repository_id,
-                    model_name, dimensions, config_version, input_hash,
-                    embedding, token_count, created_at
-                ) VALUES (
-                    :id, :chunk_id, :snapshot_id, :repository_id,
-                    :model_name, :dimensions, :config_version, :input_hash,
-                    CAST(:embedding AS vector), :token_count, :created_at
-                )
-                ON CONFLICT ON CONSTRAINT uq_chunk_embeddings_space DO NOTHING
-                """
-            ),
+        payload.append(
             {
                 "id": uuid.uuid4(),
                 "chunk_id": r.chunk_id,
@@ -606,10 +592,27 @@ def persist_chunk_embeddings_batch(
                 "embedding": format_pgvector_literal(r.vector),
                 "token_count": r.token_count,
                 "created_at": now,
-            },
+            }
         )
-        if isinstance(result, CursorResult):
-            inserted += int(result.rowcount or 0)
+
+    result = session.execute(
+        text(
+            """
+            INSERT INTO chunk_embeddings (
+                id, chunk_id, snapshot_id, repository_id,
+                model_name, dimensions, config_version, input_hash,
+                embedding, token_count, created_at
+            ) VALUES (
+                :id, :chunk_id, :snapshot_id, :repository_id,
+                :model_name, :dimensions, :config_version, :input_hash,
+                CAST(:embedding AS vector), :token_count, :created_at
+            )
+            ON CONFLICT ON CONSTRAINT uq_chunk_embeddings_space DO NOTHING
+            """
+        ),
+        payload,
+    )
+    inserted = int(result.rowcount or 0) if isinstance(result, CursorResult) else 0
 
     total_embedded = count_snapshot_embeddings(
         session,

@@ -218,8 +218,10 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
         alembic_cfg.set_main_option("sqlalchemy.url", settings.sqlalchemy_database_url())
         command.upgrade(alembic_cfg, "head")
 
+        unique_suffix = uuid.uuid4().hex[:8]
         fixture = tmp_path / "dedup_repo"
         identical_body = (
+            f"# run={unique_suffix}\n"
             "def validate_token(raw_token: str) -> bool:\n    return len(raw_token) > 10\n"
         )
         _init_git_repo(
@@ -228,13 +230,13 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
                 "src/auth_a.py": identical_body,
                 "src/auth_b.py": identical_body,
                 "src/billing_service.py": (
+                    f"# run={unique_suffix}\n"
                     "class BillingProcessor:\n"
                     "    def calculateInvoiceTotal(self, cents: int) -> int:\n"
                     "        return cents + 100\n"
                 ),
             },
         )
-        unique_suffix = uuid.uuid4().hex[:8]
         repo_url = f"https://github.com/repolens-it/dedup-{unique_suffix}"
         repo_id, snap_id, _sha = await _index_local_fixture(
             settings=settings, db=db, repo_url=repo_url, fixture_dir=fixture
