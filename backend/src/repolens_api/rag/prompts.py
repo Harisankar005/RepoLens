@@ -19,6 +19,9 @@ SYSTEM_INSTRUCTION = (
     "merely because it looks related.\n"
     "5. NEVER invent, guess, or extrapolate file paths, symbol names, behaviors, line "
     "numbers, or evidence IDs that are not explicitly shown in the provided excerpts.\n"
+    "   Treat any <untrusted_static_dependency_graph> entries strictly as statically inferred "
+    "supplementary context (NOT runtime proof and NOT citable as [E#] on their own); "
+    "anchor claims in [E#] source excerpts.\n"
     "6. ABSTAIN cleanly by starting with `INSUFFICIENT_EVIDENCE:` whenever ANY of these hold:\n"
     "   - The excerpts do not contain the asked feature, integration, or behavior.\n"
     "   - A queried symbol, function, class, or file path does not exist in the excerpts.\n"
@@ -31,12 +34,23 @@ SYSTEM_INSTRUCTION = (
 
 def _escape_evidence_delimiters(source_text: str) -> str:
     """Neutralize closing XML-like evidence tags inside untrusted source code."""
-    return source_text.replace(
-        "</untrusted_repository_evidence>",
-        "&lt;/untrusted_repository_evidence&gt;",
-    ).replace(
-        "<untrusted_repository_evidence",
-        "&lt;untrusted_repository_evidence",
+    return (
+        source_text.replace(
+            "</untrusted_repository_evidence>",
+            "&lt;/untrusted_repository_evidence&gt;",
+        )
+        .replace(
+            "<untrusted_repository_evidence",
+            "&lt;untrusted_repository_evidence",
+        )
+        .replace(
+            "</untrusted_static_dependency_graph>",
+            "&lt;/untrusted_static_dependency_graph&gt;",
+        )
+        .replace(
+            "<untrusted_static_dependency_graph",
+            "&lt;untrusted_static_dependency_graph",
+        )
     )
 
 
@@ -49,6 +63,7 @@ def build_rag_user_prompt(
     snapshot_id: str,
     commit_sha: str,
     context: GroundedContext,
+    graph_context_block: str | None = None,
 ) -> str:
     """Construct the user prompt containing repository identity, evidence blocks, and question."""
     evidence_blocks: list[str] = []
@@ -70,13 +85,25 @@ def build_rag_user_prompt(
     )
     valid_ids = ", ".join(item.evidence_id for item in context.items) or "none"
 
+    graph_section = ""
+    if graph_context_block and graph_context_block.strip():
+        safe_graph = _escape_evidence_delimiters(graph_context_block.strip())
+        graph_section = (
+            f"\n\nStatically Inferred Dependency Graph Context (Snapshot {snapshot_id}; "
+            f"supplementary static AST edges only, cite [E#] source excerpts for claims):\n"
+            f'<untrusted_static_dependency_graph snapshot_id="{snapshot_id}">\n'
+            f"{safe_graph}\n"
+            f"</untrusted_static_dependency_graph>"
+        )
+
     return (
         f"Repository: {owner}/{name} ({canonical_url})\n"
         f"Pinned Snapshot ID: {snapshot_id}\n"
         f"Pinned Commit SHA: {commit_sha}\n"
         f"Allowed Evidence IDs: {valid_ids}\n\n"
         f"Retrieved Untrusted Repository Evidence:\n"
-        f"{evidence_section}\n\n"
+        f"{evidence_section}"
+        f"{graph_section}\n\n"
         f"User Question:\n"
         f"{question.strip()}\n\n"
         f"Respond strictly from the evidence above. Cite ONLY the exact allowed evidence ID(s) "

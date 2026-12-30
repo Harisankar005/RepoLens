@@ -18,6 +18,7 @@ from repolens_api.db.models import (
     Symbol,
 )
 from repolens_api.db.repository_store import LanguageStat
+from repolens_api.graph.models import GraphEdgeView, GraphNodeView
 from repolens_api.rag.citations import VerifiedCitation
 from repolens_api.rag.generator import GenerationUsage
 from repolens_api.retrieval.fusion import build_github_permalink
@@ -52,6 +53,8 @@ class SnapshotSummary(BaseModel):
     failed_file_count: int
     chunk_count: int
     symbol_count: int
+    graph_node_count: int = 0
+    graph_edge_count: int = 0
     total_source_bytes: int
     clone_duration_ms: float | None
     parse_duration_ms: float | None
@@ -75,6 +78,8 @@ class SnapshotSummary(BaseModel):
             failed_file_count=snap.failed_file_count,
             chunk_count=snap.chunk_count,
             symbol_count=snap.symbol_count,
+            graph_node_count=int(getattr(snap, "graph_node_count", 0) or 0),
+            graph_edge_count=int(getattr(snap, "graph_edge_count", 0) or 0),
             total_source_bytes=snap.total_source_bytes,
             clone_duration_ms=snap.clone_duration_ms,
             parse_duration_ms=snap.parse_duration_ms,
@@ -617,6 +622,7 @@ class AskResponse(BaseModel):
     retrieval_ms: float
     generation_ms: float
     total_ms: float
+    graph_context_edges_count: int = 0
 
 
 class ChunkDetailResponse(BaseModel):
@@ -639,3 +645,261 @@ class ChunkDetailResponse(BaseModel):
     context_start_line: int
     context_end_line: int
     github_url: str
+
+
+# --- Phase 4: Dependency Graph & Code Intelligence Schemas ---
+
+
+class GraphNodeItem(BaseModel):
+    """Typed dependency graph node with degree, provenance, and cycle flag."""
+
+    id: uuid.UUID
+    node_key: str
+    node_type: str
+    label: str
+    qualified_name: str | None
+    language: str | None
+    file_id: uuid.UUID | None
+    symbol_id: uuid.UUID | None
+    file_path: str | None
+    start_line: int | None
+    end_line: int | None
+    is_external: bool
+    is_unresolved: bool
+    in_degree: int
+    out_degree: int
+    in_cycle: bool = False
+    depth: int = 0
+    github_url: str | None = None
+    metadata_json: dict[str, Any] = Field(default_factory=dict)
+
+    @classmethod
+    def from_view(
+        cls,
+        node: GraphNodeView,
+        *,
+        owner: str,
+        name: str,
+        commit_sha: str,
+    ) -> GraphNodeItem:
+        github_url: str | None = None
+        if node.file_path and not node.is_external and not node.is_unresolved:
+            s_line = node.start_line or 1
+            e_line = node.end_line or s_line
+            github_url = build_github_permalink(
+                owner=owner,
+                name=name,
+                commit_sha=commit_sha,
+                file_path=node.file_path,
+                start_line=s_line,
+                end_line=e_line,
+            )
+        return cls(
+            id=node.id,
+            node_key=node.node_key,
+            node_type=node.node_type,
+            label=node.label,
+            qualified_name=node.qualified_name,
+            language=node.language,
+            file_id=node.file_id,
+            symbol_id=node.symbol_id,
+            file_path=node.file_path,
+            start_line=node.start_line,
+            end_line=node.end_line,
+            is_external=node.is_external,
+            is_unresolved=node.is_unresolved,
+            in_degree=node.in_degree,
+            out_degree=node.out_degree,
+            in_cycle=node.in_cycle,
+            depth=node.depth,
+            github_url=github_url,
+            metadata_json=dict(node.metadata_json),
+        )
+
+
+class GraphEdgeItem(BaseModel):
+    """Typed dependency edge with resolution confidence and source-line provenance."""
+
+    id: uuid.UUID
+    edge_uid: str
+    source_node_id: uuid.UUID
+    target_node_id: uuid.UUID
+    source_label: str
+    target_label: str
+    source_file_path: str | None
+    target_file_path: str | None
+    source_symbol_id: uuid.UUID | None
+    target_symbol_id: uuid.UUID | None
+    edge_type: str
+    target_kind: str
+    resolution_status: str
+    confidence: float
+    target_identifier: str
+    source_start_line: int | None
+    source_end_line: int | None
+    evidence_excerpt: str | None
+    in_cycle: bool = False
+    source_github_url: str | None = None
+    metadata_json: dict[str, Any] = Field(default_factory=dict)
+
+    @classmethod
+    def from_view(
+        cls,
+        edge: GraphEdgeView,
+        *,
+        owner: str,
+        name: str,
+        commit_sha: str,
+    ) -> GraphEdgeItem:
+        src_url: str | None = None
+        if edge.source_file_path and edge.source_start_line:
+            src_url = build_github_permalink(
+                owner=owner,
+                name=name,
+                commit_sha=commit_sha,
+                file_path=edge.source_file_path,
+                start_line=edge.source_start_line,
+                end_line=edge.source_end_line or edge.source_start_line,
+            )
+        return cls(
+            id=edge.id,
+            edge_uid=edge.edge_uid,
+            source_node_id=edge.source_node_id,
+            target_node_id=edge.target_node_id,
+            source_label=edge.source_label,
+            target_label=edge.target_label,
+            source_file_path=edge.source_file_path,
+            target_file_path=edge.target_file_path,
+            source_symbol_id=edge.source_symbol_id,
+            target_symbol_id=edge.target_symbol_id,
+            edge_type=edge.edge_type,
+            target_kind=edge.target_kind,
+            resolution_status=edge.resolution_status,
+            confidence=edge.confidence,
+            target_identifier=edge.target_identifier,
+            source_start_line=edge.source_start_line,
+            source_end_line=edge.source_end_line,
+            evidence_excerpt=edge.evidence_excerpt,
+            in_cycle=edge.in_cycle,
+            source_github_url=src_url,
+            metadata_json=dict(edge.metadata_json),
+        )
+
+
+class GraphSummaryResponse(BaseModel):
+    """Snapshot-scoped dependency graph metrics, hubs, and cycle counts."""
+
+    repository_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    commit_sha: str
+    total_nodes: int
+    total_edges: int
+    node_counts_by_type: dict[str, int]
+    edge_counts_by_type: dict[str, int]
+    edge_counts_by_target_kind: dict[str, int]
+    resolution_counts: dict[str, int]
+    cycle_count: int
+    cyclic_node_count: int
+    top_depended_files: list[GraphNodeItem]
+    top_depended_symbols: list[GraphNodeItem]
+    languages: dict[str, int]
+
+
+class PaginatedGraphNodesResponse(BaseModel):
+    """Paginated graph node search result."""
+
+    repository_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    commit_sha: str
+    items: list[GraphNodeItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class GraphNeighborhoodResponse(BaseModel):
+    """Bounded BFS neighborhood subgraph around a focus node."""
+
+    repository_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    commit_sha: str
+    root_node: GraphNodeItem | None
+    nodes: list[GraphNodeItem]
+    edges: list[GraphEdgeItem]
+    depth: int
+    direction: Literal["both", "outgoing", "incoming"]
+    truncated: bool
+    truncation_reason: str | None = None
+
+
+class GraphDependenciesResponse(BaseModel):
+    """Paginated direct and transitive dependencies or dependents for a node."""
+
+    repository_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    commit_sha: str
+    root_node: GraphNodeItem
+    direction: Literal["outgoing", "incoming"]
+    depth: int
+    total: int
+    limit: int
+    offset: int
+    truncated: bool
+    items: list[GraphNodeItem]
+    edges: list[GraphEdgeItem]
+
+
+class GraphPathResponse(BaseModel):
+    """Shortest directed dependency path between two nodes."""
+
+    repository_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    commit_sha: str
+    source_node: GraphNodeItem
+    target_node: GraphNodeItem
+    found: bool
+    distance: int | None
+    nodes: list[GraphNodeItem]
+    edges: list[GraphEdgeItem]
+
+
+class GraphImpactResponse(BaseModel):
+    """Static change-impact blast radius analysis for a selected file or symbol."""
+
+    repository_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    commit_sha: str
+    target_node: GraphNodeItem
+    max_depth: int
+    direct_dependents_count: int
+    transitive_dependents_count: int
+    affected_file_count: int
+    total_internal_files: int
+    blast_radius_ratio: float
+    truncated: bool
+    direct_dependents: list[GraphNodeItem]
+    transitive_dependents: list[GraphNodeItem]
+    edges: list[GraphEdgeItem]
+    disclaimer: str
+
+
+class GraphCycleComponentItem(BaseModel):
+    """Single strongly connected dependency cycle."""
+
+    cycle_id: str
+    node_count: int
+    edge_count: int
+    nodes: list[GraphNodeItem]
+    edges: list[GraphEdgeItem]
+
+
+class GraphCyclesResponse(BaseModel):
+    """Paginated strongly connected dependency cycles for a snapshot."""
+
+    repository_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    commit_sha: str
+    total: int
+    limit: int
+    offset: int
+    items: list[GraphCycleComponentItem]

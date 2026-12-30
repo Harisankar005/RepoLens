@@ -11,6 +11,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from repolens_api.api.routes.graph import router as graph_router
 from repolens_api.api.routes.health import router as health_router
 from repolens_api.api.routes.jobs import router as jobs_router
 from repolens_api.api.routes.repositories import router as repositories_router
@@ -58,7 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=resolved_settings.version,
         description=(
             "RepoLens open-source AI codebase intelligence engine "
-            "(Phase 3 Hybrid Retrieval & Citation-Backed RAG)."
+            "(Phase 4 Dependency Graph & Code Intelligence)."
         ),
         lifespan=lifespan,
     )
@@ -103,6 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(system_router)
     app.include_router(repositories_router)
+    app.include_router(graph_router)
     app.include_router(jobs_router)
     app.include_router(retrieval_router)
 

@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 from repolens_api.core.config import Settings
 from repolens_api.core.exceptions import ValidationError
+from repolens_api.db.session import Database
+from repolens_api.graph.rag_context import GraphRagContext, fetch_bounded_graph_context
 from repolens_api.rag.citations import (
     GroundingStatus,
     VerifiedCitation,
@@ -49,6 +51,7 @@ class RagAnswerResult:
     usage: GenerationUsage
     generation_ms: float
     total_ms: float
+    graph_context_edges_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,10 +114,30 @@ class RagService:
         settings: Settings,
         retriever: HybridRetriever,
         generator: GenerationProvider,
+        db: Database | None = None,
     ) -> None:
         self._settings = settings
         self._retriever = retriever
         self._generator = generator
+        self._db = db
+
+    async def _fetch_graph_context(
+        self,
+        *,
+        snapshot_id: uuid.UUID,
+        context: GroundedContext,
+    ) -> GraphRagContext | None:
+        if self._db is None or self._settings.graph_rag_max_edges <= 0 or not context.items:
+            return None
+        return await self._db.run_in_session(
+            lambda session: fetch_bounded_graph_context(
+                session,
+                snapshot_id=snapshot_id,
+                context=context,
+                max_edges=self._settings.graph_rag_max_edges,
+                timeout_ms=min(1000, self._settings.graph_query_timeout_ms),
+            )
+        )
 
     async def _retrieve_and_build_context(
         self,
@@ -345,6 +368,7 @@ class RagService:
                 total_ms=total_ms,
             )
 
+        graph_ctx = await self._fetch_graph_context(snapshot_id=snapshot_id, context=context)
         user_prompt = build_rag_user_prompt(
             question=cleaned_question,
             owner=owner,
@@ -353,6 +377,7 @@ class RagService:
             snapshot_id=str(snapshot_id),
             commit_sha=commit_sha,
             context=context,
+            graph_context_block=graph_ctx.prompt_block if graph_ctx else None,
         )
         gen_started = time.perf_counter()
         gen_result = await self._generator.generate(
@@ -397,6 +422,7 @@ class RagService:
             usage=total_usage,
             generation_ms=generation_ms,
             total_ms=total_ms,
+            graph_context_edges_count=len(graph_ctx.edges) if graph_ctx else 0,
         )
 
     async def ask_stream(
@@ -546,6 +572,7 @@ class RagService:
             )
             return
 
+        graph_ctx = await self._fetch_graph_context(snapshot_id=snapshot_id, context=context)
         user_prompt = build_rag_user_prompt(
             question=cleaned_question,
             owner=owner,
@@ -554,6 +581,7 @@ class RagService:
             snapshot_id=str(snapshot_id),
             commit_sha=commit_sha,
             context=context,
+            graph_context_block=graph_ctx.prompt_block if graph_ctx else None,
         )
 
         gen_started = time.perf_counter()
