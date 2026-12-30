@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sqlalchemy import and_, asc, desc, func, or_, select, text
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session
 
 from repolens_api.core.exceptions import NotFoundError
 from repolens_api.db.models import GraphEdge, GraphNode, Snapshot
@@ -423,49 +423,85 @@ def _load_snapshot_internal_adjacency(
     deadline: float | None = None,
 ) -> tuple[dict[uuid.UUID, list[uuid.UUID]], bool, str | None, int]:
     """Load lightweight internal (source, target) UUID pairs up to max_scan_edges."""
-    src_node = aliased(GraphNode)
-    tgt_node = aliased(GraphNode)
-
-    stmt = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
-        GraphEdge.snapshot_id == snapshot_id,
-        GraphEdge.target_kind == "internal",
-    )
-    if edge_types:
-        stmt = stmt.where(GraphEdge.edge_type.in_(edge_types))
-    if node_type:
-        stmt = (
-            stmt.join(
-                src_node,
-                and_(
-                    GraphEdge.source_node_id == src_node.id,
-                    GraphEdge.snapshot_id == src_node.snapshot_id,
-                ),
-            )
-            .join(
-                tgt_node,
-                and_(
-                    GraphEdge.target_node_id == tgt_node.id,
-                    GraphEdge.snapshot_id == tgt_node.snapshot_id,
-                ),
-            )
-            .where(src_node.node_type == node_type, tgt_node.node_type == node_type)
-        )
-
-    stmt = stmt.order_by(asc(GraphEdge.edge_uid)).limit(max_scan_edges + 1)
-    rows = session.execute(stmt).all()
-    rows_fetched = len(rows)
+    rows_fetched = 0
     truncated = False
     truncation_reason: str | None = None
-    if len(rows) > max_scan_edges:
-        rows = rows[:max_scan_edges]
-        truncated = True
-        truncation_reason = f"Cycle scan reached internal edge limit ({max_scan_edges})."
-    elif _deadline_exceeded(deadline):
-        truncated = True
-        truncation_reason = "Cycle detection exceeded execution time budget."
+
+    type_node_ids: set[uuid.UUID] | None = None
+    if node_type:
+        type_ids_list = list(
+            session.scalars(
+                select(GraphNode.id).where(
+                    GraphNode.snapshot_id == snapshot_id,
+                    GraphNode.node_type == node_type,
+                )
+            )
+        )
+        rows_fetched += len(type_ids_list)
+        if not type_ids_list:
+            return {}, False, None, rows_fetched
+        type_node_ids = set(type_ids_list)
+
+    collected_pairs: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    if type_node_ids is not None and len(type_node_ids) <= 2000:
+        ordered_type_ids = sorted(type_node_ids, key=str)
+        for idx in range(0, len(ordered_type_ids), _SQL_IN_BATCH_SIZE):
+            if _deadline_exceeded(deadline):
+                truncated = True
+                truncation_reason = "Cycle detection exceeded execution time budget."
+                break
+            rem = max_scan_edges - len(collected_pairs) + 1
+            if rem <= 0:
+                truncated = True
+                truncation_reason = f"Cycle scan reached internal edge limit ({max_scan_edges})."
+                break
+            batch = ordered_type_ids[idx : idx + _SQL_IN_BATCH_SIZE]
+            stmt = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.snapshot_id == snapshot_id,
+                GraphEdge.target_kind == "internal",
+                GraphEdge.source_node_id.in_(batch),
+            )
+            if edge_types:
+                stmt = stmt.where(GraphEdge.edge_type.in_(edge_types))
+            stmt = stmt.limit(rem)
+            batch_rows = session.execute(stmt).all()
+            rows_fetched += len(batch_rows)
+            for src_id, tgt_id in batch_rows:
+                if tgt_id in type_node_ids:
+                    collected_pairs.append((src_id, tgt_id))
+                    if len(collected_pairs) > max_scan_edges:
+                        truncated = True
+                        truncation_reason = (
+                            f"Cycle scan reached internal edge limit ({max_scan_edges})."
+                        )
+                        collected_pairs = collected_pairs[:max_scan_edges]
+                        break
+            if truncated:
+                break
+    else:
+        stmt = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+            GraphEdge.snapshot_id == snapshot_id,
+            GraphEdge.target_kind == "internal",
+        )
+        if edge_types:
+            stmt = stmt.where(GraphEdge.edge_type.in_(edge_types))
+        stmt = stmt.limit(max_scan_edges + 1)
+        rows = session.execute(stmt).all()
+        rows_fetched += len(rows)
+        if len(rows) > max_scan_edges:
+            rows = rows[:max_scan_edges]
+            truncated = True
+            truncation_reason = f"Cycle scan reached internal edge limit ({max_scan_edges})."
+        elif _deadline_exceeded(deadline):
+            truncated = True
+            truncation_reason = "Cycle detection exceeded execution time budget."
+        for src_id, tgt_id in rows:
+            if type_node_ids is None or (src_id in type_node_ids and tgt_id in type_node_ids):
+                collected_pairs.append((src_id, tgt_id))
 
     adj: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
-    for src_id, tgt_id in rows:
+    for src_id, tgt_id in collected_pairs:
         adj[src_id].append(tgt_id)
         adj.setdefault(tgt_id, [])
     for k in adj:
