@@ -242,3 +242,171 @@ def test_shortest_path_distinguishes_max_depth_from_timeout(monkeypatch) -> None
     assert res_timeout.status == "limit_reached"
     assert res_timeout.truncated is True
     assert res_timeout.termination_reason == "timeout_exceeded"
+
+
+def test_shortest_path_deadline_during_edge_fetch_and_hydration(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Deadline expiry during _fetch_adjacent_edges or _fetch_nodes_by_ids must return
+    limit_reached/timeout_exceeded, never an erroneous not_found, incomplete path, or IndexError."""
+    from repolens_api.graph import analysis
+
+    snap_id = uuid.uuid4()
+    repo_id = uuid.uuid4()
+    n1 = _make_node(snap_id, repo_id, "n1.py")
+    n2 = _make_node(snap_id, repo_id, "n2.py")
+    n3 = _make_node(snap_id, repo_id, "n3.py")
+    e12 = _make_edge(snap_id, repo_id, n1, n2, "e12")
+    e23 = _make_edge(snap_id, repo_id, n2, n3, "e23")
+
+    monkeypatch.setattr(
+        analysis,
+        "resolve_graph_node",
+        lambda _s, *, snapshot_id, node_id: n1 if node_id == n1.id else n3,
+    )
+    monkeypatch.setattr(analysis, "_apply_statement_timeout", lambda _s, _t: None)
+
+    # Case A: deadline expires inside _fetch_adjacent_edges and returns empty edges
+    expired_flag = {"expired": False}
+
+    def _edge_fetch_deadline(_s, *, frontier_ids, **_kw):  # type: ignore[no-untyped-def]
+        expired_flag["expired"] = True
+        return [], True, 0
+
+    monkeypatch.setattr(analysis, "_deadline_exceeded", lambda _d: expired_flag["expired"])
+    monkeypatch.setattr(analysis, "_fetch_adjacent_edges", _edge_fetch_deadline)
+
+    res_edge_timeout = analysis.find_shortest_dependency_path(
+        MagicMock(),
+        snapshot_id=snap_id,
+        source_node_id=n1.id,
+        target_node_id=n3.id,
+        max_depth=1,
+        timeout_ms=10,
+    )
+    assert res_edge_timeout.found is False
+    assert res_edge_timeout.status == "limit_reached"
+    assert res_edge_timeout.truncated is True
+    assert res_edge_timeout.termination_reason == "timeout_exceeded"
+
+    # Case B: path found, but deadline expires before/during _fetch_nodes_by_ids hydration
+    expired_flag["expired"] = False
+
+    def _edge_fetch_ok(_s, *, frontier_ids, **_kw):  # type: ignore[no-untyped-def]
+        if frontier_ids == [n1.id]:
+            return [e12], False, 1
+        if frontier_ids == [n2.id]:
+            return [e23], False, 1
+        return [], False, 0
+
+    def _hydrate_partial(_s, *, snapshot_id, node_ids, deadline=None):  # type: ignore[no-untyped-def]
+        expired_flag["expired"] = True
+        # Simulate returning empty or partial hydration (missing n2)
+        return {n1.id: n1}, 1
+
+    monkeypatch.setattr(analysis, "_fetch_adjacent_edges", _edge_fetch_ok)
+    monkeypatch.setattr(analysis, "_fetch_nodes_by_ids", _hydrate_partial)
+
+    res_hydrate_timeout = analysis.find_shortest_dependency_path(
+        MagicMock(),
+        snapshot_id=snap_id,
+        source_node_id=n1.id,
+        target_node_id=n3.id,
+        max_depth=3,
+        timeout_ms=10,
+    )
+    assert res_hydrate_timeout.found is False
+    assert res_hydrate_timeout.status == "limit_reached"
+    assert res_hydrate_timeout.truncated is True
+    assert res_hydrate_timeout.termination_reason == "timeout_exceeded"
+    assert res_hydrate_timeout.nodes == []
+    assert res_hydrate_timeout.edges == []
+
+
+def test_legacy_graph_summary_marks_truncated_cycle_counts_unknown(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Legacy snapshots without precomputed SCC metadata must not present truncated cycle
+    scans as exact counts."""
+    from repolens_api.db.models import Snapshot
+    from repolens_api.graph import analysis
+
+    snap_id = uuid.uuid4()
+    repo_id = uuid.uuid4()
+    legacy_snap = Snapshot(
+        id=snap_id,
+        repository_id=repo_id,
+        commit_sha="a" * 40,
+        branch_or_ref="main",
+        status="completed",
+        parser_config_version="ts-0.24-v1",
+        graph_scc_computed=False,
+    )
+
+    session = MagicMock()
+    session.execute.return_value.all.return_value = []
+    session.scalars.return_value = []
+    session.get.return_value = legacy_snap
+    monkeypatch.setattr(analysis, "_apply_statement_timeout", lambda _s, _t: None)
+
+    def _fake_detect(_s, *, snapshot_id, node_type=None, **_kw):  # type: ignore[no-untyped-def]
+        if node_type is None:
+            return analysis.CycleDetectionResult(
+                snapshot_id=snapshot_id,
+                components=[],
+                total=0,
+                cyclic_node_ids=set(),
+                truncated=True,
+                truncation_reason="Cycle scan reached internal edge limit (50000).",
+                db_rows_fetched=50001,
+            )
+        return analysis.CycleDetectionResult(
+            snapshot_id=snapshot_id,
+            components=[],
+            total=1,
+            cyclic_node_ids={uuid.uuid4()},
+            truncated=False,
+            truncation_reason=None,
+            db_rows_fetched=10,
+        )
+
+    monkeypatch.setattr(analysis, "detect_cycles_bounded", _fake_detect)
+
+    summary = analysis.get_graph_summary(
+        session,
+        repository_id=repo_id,
+        snapshot_id=snap_id,
+        commit_sha="a" * 40,
+    )
+    assert summary.cycle_summary_precomputed is False
+    assert summary.cycle_summary_truncated is True
+    assert summary.cycle_summary_truncation_reason is not None
+    assert summary.cycle_count is None
+    assert summary.cyclic_node_count is None
+    assert summary.file_cycle_count == 1
+    assert summary.symbol_cycle_count == 1
+
+
+def test_filtered_cycle_scan_counts_examined_rows_across_batches(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Filtered cycle scan must count every examined DB row toward max_scan_edges."""
+    from repolens_api.graph import analysis
+
+    snap_id = uuid.uuid4()
+    n1 = uuid.uuid4()
+    n2 = uuid.uuid4()
+    n3 = uuid.uuid4()
+
+    session = MagicMock()
+    # First call: session.scalars for type_node_ids
+    session.scalars.return_value = [n1, n2, n3]
+    # Second call: session.execute returns 4 rows, exceeding max_scan_edges=3
+    exec_result = MagicMock()
+    exec_result.all.return_value = [(n1, n2), (n2, n1), (n2, n3), (n3, n1)]
+    session.execute.return_value = exec_result
+
+    adj, truncated, reason, rows_fetched = analysis._load_snapshot_internal_adjacency(
+        session,
+        snapshot_id=snap_id,
+        node_type="file",
+        max_scan_edges=3,
+    )
+    assert truncated is True
+    assert reason is not None
+    assert rows_fetched == 7  # 3 node IDs + 4 edge rows examined
+    assert sum(len(v) for v in adj.values()) <= 3

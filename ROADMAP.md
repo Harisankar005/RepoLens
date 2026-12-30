@@ -37,7 +37,7 @@ Each phase is built strictly incrementally and verified against real running ser
 
 - [x] Tree-sitter multi-language dependency extraction (`python`, `javascript`, `typescript`, `tsx`, `go`) for `imports`, `calls`, `inherits`, and `implements` with internal/external/unresolved classification and source line provenance
 - [x] PostgreSQL-backed `graph_nodes` and `graph_edges` (`0004` + `0005` composite snapshot/repository foreign keys, kind-consistency checks, and precomputed snapshot SCC metadata) published atomically with cancellation/deadline enforcement
-- [x] Resource-bounded snapshot-scoped graph analysis engine: chunked `IN` batches, keyset cursor pagination, explicit node/edge/depth/time budgets (`found` vs. `not_found` vs. `limit_reached` shortest paths), per-SCC edge cycle checks, giant-SCC response caps, and O(1) precomputed summaries
+- [x] Resource-bounded snapshot-scoped graph analysis engine: chunked `IN` batches, keyset cursor pagination, explicit node/edge/depth/time budgets (`found` vs. `not_found` within requested depth vs. `limit_reached` shortest paths), per-SCC edge cycle checks, giant-SCC response caps, and constant-time precomputed SCC metadata retrieval
 - [x] Versioned graph REST APIs (`/graph/summary`, `/graph/nodes`, `/graph/neighborhood`, `/graph/dependencies`, `/graph/dependents`, `/graph/paths`, `/graph/impact`, `/graph/cycles`)
 - [x] Interactive Dependency Graph Explorer (zoom, pan, node search, edge/language filtering, impact mode, cycles view with local vs. snapshot SCC scope distinction, line-range source links, accessible light/dark themes)
 - [x] Bounded, snapshot-isolated graph context integration in RAG Q&A preserving Phase 3 sufficiency and citation verification gates

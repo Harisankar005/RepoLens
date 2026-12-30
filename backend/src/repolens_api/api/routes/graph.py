@@ -141,6 +141,8 @@ async def get_repository_graph_summary(
         file_cycle_count=summary.file_cycle_count,
         symbol_cycle_count=summary.symbol_cycle_count,
         cycle_summary_precomputed=summary.cycle_summary_precomputed,
+        cycle_summary_truncated=summary.cycle_summary_truncated,
+        cycle_summary_truncation_reason=summary.cycle_summary_truncation_reason,
         top_depended_files=[
             GraphNodeItem.from_view(n, owner=repo.owner, name=repo.name, commit_sha=snap.commit_sha)
             for n in summary.top_depended_files
@@ -451,7 +453,11 @@ async def get_repository_dependency_path(
     settings: Settings = Depends(get_settings),
     db: Database = Depends(get_database),
 ) -> GraphPathResponse:
-    """Compute a bounded BFS shortest path between two snapshot nodes."""
+    """Compute a bounded BFS shortest path between two snapshot nodes.
+
+    ``status='not_found'`` with ``termination_reason='max_depth_reached'`` indicates no
+    path was found within the requested ``max_depth`` bound, not necessarily that no path exists.
+    """
     edge_types = _parse_edge_types(edge_type)
     bounded_depth = min(max_depth, settings.graph_max_depth)
 

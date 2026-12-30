@@ -13,7 +13,7 @@ RepoLens is a local-first codebase intelligence platform that clones public GitH
 - **Dependency Graph & Code Intelligence (Phase 4)**:
   - Static Tree-sitter extraction of `imports`, `calls`, `inherits`, and `implements` edges across Python, JavaScript, TypeScript, TSX, and Go with internal/external/unresolved classification, confidence scores, and line provenance.
   - Deterministic PostgreSQL `graph_nodes` and `graph_edges` (`0004` + `0005` composite snapshot/repository foreign-key integrity and precomputed SCC metadata) published atomically inside attempt-token-fenced snapshot transactions.
-  - Bounded SQL traversal with chunked `IN` clauses, keyset cursor pagination, explicit node/edge/depth/time budgets (distinguishing confirmed `not_found` shortest paths from `limit_reached`), per-SCC cycle edge attribution, giant-SCC response caps, and O(1) precomputed graph summaries.
+  - Bounded SQL traversal with chunked `IN` clauses, keyset cursor pagination, explicit node/edge/depth/time budgets (distinguishing `found` vs. `not_found` within requested depth vs. `limit_reached` shortest paths), per-SCC cycle edge attribution, giant-SCC response caps, and constant-time precomputed SCC metadata retrieval in graph summaries.
   - Interactive React Graph Explorer with progressive neighborhood loading, zoom/pan, node search, language/edge filtering, impact mode, cycles view (distinguishing local subgraph vs. full-snapshot SCC scope), and source/line navigation.
   - Bounded snapshot-scoped graph context injected into RAG prompts as explicitly marked static inference while preserving Phase 3 sufficiency and citation verification gates.
 - **Citation-Backed & Streaming Q&A (SSE)**:

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sqlalchemy import and_, asc, desc, func, or_, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from repolens_api.core.exceptions import NotFoundError
 from repolens_api.db.models import GraphEdge, GraphNode, Snapshot
@@ -69,14 +69,16 @@ class GraphSummaryResult:
     edge_counts_by_type: dict[str, int]
     edge_counts_by_target_kind: dict[str, int]
     resolution_counts: dict[str, int]
-    cycle_count: int
-    cyclic_node_count: int
-    file_cycle_count: int
-    symbol_cycle_count: int
+    cycle_count: int | None
+    cyclic_node_count: int | None
+    file_cycle_count: int | None
+    symbol_cycle_count: int | None
     top_depended_files: list[GraphNodeView]
     top_depended_symbols: list[GraphNodeView]
     languages: dict[str, int]
     cycle_summary_precomputed: bool = False
+    cycle_summary_truncated: bool = False
+    cycle_summary_truncation_reason: str | None = None
     db_rows_fetched: int = 0
 
 
@@ -114,7 +116,12 @@ class DependencyListResult:
 
 @dataclass(frozen=True, slots=True)
 class ShortestPathResult:
-    """Shortest directed dependency path between two nodes in a snapshot."""
+    """Shortest directed dependency path between two nodes in a snapshot.
+
+    Note: ``status="not_found"`` with ``termination_reason="max_depth_reached"`` means
+    no path was found within the requested ``max_depth`` bound, not necessarily that
+    no path exists at greater depth in the snapshot.
+    """
 
     snapshot_id: uuid.UUID
     source_node: GraphNodeView
@@ -443,47 +450,86 @@ def _load_snapshot_internal_adjacency(
         type_node_ids = set(type_ids_list)
 
     collected_pairs: list[tuple[uuid.UUID, uuid.UUID]] = []
+    scanned_rows = 0
 
     if type_node_ids is not None and len(type_node_ids) <= 2000:
         ordered_type_ids = sorted(type_node_ids, key=str)
+        tgt_node = aliased(GraphNode)
         for idx in range(0, len(ordered_type_ids), _SQL_IN_BATCH_SIZE):
             if _deadline_exceeded(deadline):
                 truncated = True
                 truncation_reason = "Cycle detection exceeded execution time budget."
                 break
-            rem = max_scan_edges - len(collected_pairs) + 1
-            if rem <= 0:
+            rem = max_scan_edges - scanned_rows + 1
+            if rem <= 1:
                 truncated = True
                 truncation_reason = f"Cycle scan reached internal edge limit ({max_scan_edges})."
                 break
             batch = ordered_type_ids[idx : idx + _SQL_IN_BATCH_SIZE]
-            stmt = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
-                GraphEdge.snapshot_id == snapshot_id,
-                GraphEdge.target_kind == "internal",
-                GraphEdge.source_node_id.in_(batch),
+            stmt = (
+                select(GraphEdge.source_node_id, GraphEdge.target_node_id)
+                .join(
+                    tgt_node,
+                    and_(
+                        tgt_node.id == GraphEdge.target_node_id,
+                        tgt_node.snapshot_id == snapshot_id,
+                    ),
+                )
+                .where(
+                    GraphEdge.snapshot_id == snapshot_id,
+                    GraphEdge.target_kind == "internal",
+                    GraphEdge.source_node_id.in_(batch),
+                    tgt_node.node_type == node_type,
+                )
             )
             if edge_types:
                 stmt = stmt.where(GraphEdge.edge_type.in_(edge_types))
             stmt = stmt.limit(rem)
             batch_rows = session.execute(stmt).all()
             rows_fetched += len(batch_rows)
+            scanned_rows += len(batch_rows)
+            if scanned_rows > max_scan_edges:
+                keep = max(0, len(batch_rows) - (scanned_rows - max_scan_edges))
+                batch_rows = batch_rows[:keep]
+                truncated = True
+                truncation_reason = f"Cycle scan reached internal edge limit ({max_scan_edges})."
             for src_id, tgt_id in batch_rows:
                 if tgt_id in type_node_ids:
                     collected_pairs.append((src_id, tgt_id))
-                    if len(collected_pairs) > max_scan_edges:
-                        truncated = True
-                        truncation_reason = (
-                            f"Cycle scan reached internal edge limit ({max_scan_edges})."
-                        )
-                        collected_pairs = collected_pairs[:max_scan_edges]
-                        break
             if truncated:
                 break
     else:
-        stmt = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
-            GraphEdge.snapshot_id == snapshot_id,
-            GraphEdge.target_kind == "internal",
-        )
+        if node_type is not None:
+            src_node = aliased(GraphNode)
+            tgt_node = aliased(GraphNode)
+            stmt = (
+                select(GraphEdge.source_node_id, GraphEdge.target_node_id)
+                .join(
+                    src_node,
+                    and_(
+                        src_node.id == GraphEdge.source_node_id,
+                        src_node.snapshot_id == snapshot_id,
+                    ),
+                )
+                .join(
+                    tgt_node,
+                    and_(
+                        tgt_node.id == GraphEdge.target_node_id,
+                        tgt_node.snapshot_id == snapshot_id,
+                    ),
+                )
+                .where(
+                    GraphEdge.snapshot_id == snapshot_id,
+                    GraphEdge.target_kind == "internal",
+                    src_node.node_type == node_type,
+                    tgt_node.node_type == node_type,
+                )
+            )
+        else:
+            stmt = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.snapshot_id == snapshot_id,
+                GraphEdge.target_kind == "internal",
+            )
         if edge_types:
             stmt = stmt.where(GraphEdge.edge_type.in_(edge_types))
         stmt = stmt.limit(max_scan_edges + 1)
@@ -780,12 +826,14 @@ def get_graph_summary(
     languages = {str(r[0]): int(r[1]) for r in lang_rows}
 
     snap = session.get(Snapshot, snapshot_id)
+    cycle_summary_truncated = False
+    cycle_summary_truncation_reason: str | None = None
     if snap is not None and snap.graph_scc_computed:
         precomputed = True
-        cycle_count = snap.graph_cycle_count
-        cyclic_node_count = snap.graph_cyclic_node_count
-        file_cycle_count = snap.graph_file_cycle_count
-        symbol_cycle_count = snap.graph_symbol_cycle_count
+        cycle_count: int | None = snap.graph_cycle_count
+        cyclic_node_count: int | None = snap.graph_cyclic_node_count
+        file_cycle_count: int | None = snap.graph_file_cycle_count
+        symbol_cycle_count: int | None = snap.graph_symbol_cycle_count
         cyclic_ids: set[uuid.UUID] = set()
     else:
         precomputed = False
@@ -812,11 +860,26 @@ def get_graph_summary(
             offset=0,
             timeout_ms=timeout_ms,
         )
-        cycle_count = full_cyc.total
+        cycle_count = None if full_cyc.truncated else full_cyc.total
         cyclic_ids = full_cyc.cyclic_node_ids
-        cyclic_node_count = len(cyclic_ids)
-        file_cycle_count = file_cyc.total
-        symbol_cycle_count = sym_cyc.total
+        cyclic_node_count = None if full_cyc.truncated else len(cyclic_ids)
+        file_cycle_count = None if file_cyc.truncated else file_cyc.total
+        symbol_cycle_count = None if sym_cyc.truncated else sym_cyc.total
+        cycle_summary_truncated = full_cyc.truncated or file_cyc.truncated or sym_cyc.truncated
+        if cycle_summary_truncated:
+            reasons: list[str] = []
+            for cyc_res in (full_cyc, file_cyc, sym_cyc):
+                if (
+                    cyc_res.truncated
+                    and cyc_res.truncation_reason
+                    and cyc_res.truncation_reason not in reasons
+                ):
+                    reasons.append(cyc_res.truncation_reason)
+            cycle_summary_truncation_reason = (
+                " ".join(reasons)
+                if reasons
+                else "Legacy cycle scan was truncated; exact cycle counts are unknown."
+            )
         rows_fetched += (
             full_cyc.db_rows_fetched + file_cyc.db_rows_fetched + sym_cyc.db_rows_fetched
         )
@@ -875,6 +938,8 @@ def get_graph_summary(
         ],
         languages=languages,
         cycle_summary_precomputed=precomputed,
+        cycle_summary_truncated=cycle_summary_truncated,
+        cycle_summary_truncation_reason=cycle_summary_truncation_reason,
         db_rows_fetched=rows_fetched,
     )
 
@@ -1411,6 +1476,8 @@ def find_shortest_dependency_path(
             )
             rows_fetched += fetched_cnt
             if not edges:
+                if _deadline_exceeded(deadline):
+                    limit_reason = "timeout_exceeded"
                 break
 
             last_e = edges[-1]
@@ -1433,11 +1500,19 @@ def find_shortest_dependency_path(
                     limit_reason = "edge_budget_exceeded"
                     break
 
-            if found or limit_reason is not None or not has_more:
+            if found:
+                break
+            if limit_reason is None and _deadline_exceeded(deadline):
+                limit_reason = "timeout_exceeded"
+                break
+            if limit_reason is not None or not has_more:
                 break
 
         if found or limit_reason is not None:
             break
+
+    if not found and limit_reason is None and _deadline_exceeded(deadline):
+        limit_reason = "timeout_exceeded"
 
     if not found:
         if limit_reason is not None:
@@ -1447,6 +1522,8 @@ def find_shortest_dependency_path(
         else:
             status_val = "not_found"
             truncated = False
+            # max_depth_reached means no path was found within max_depth, not necessarily
+            # that no path exists at greater depth in the snapshot.
             term_reason = "max_depth_reached" if queue else "no_path_exists"
         return ShortestPathResult(
             snapshot_id=snapshot_id,
@@ -1480,6 +1557,26 @@ def find_shortest_dependency_path(
         session, snapshot_id=snapshot_id, node_ids=path_node_ids, deadline=deadline
     )
     rows_fetched += n_rows
+    if any(nid not in nodes_by_id for nid in path_node_ids):
+        return ShortestPathResult(
+            snapshot_id=snapshot_id,
+            source_node=_to_node_view(src_node, in_cycle=(src_node.scc_id is not None)),
+            target_node=_to_node_view(tgt_node, in_cycle=(tgt_node.scc_id is not None)),
+            found=False,
+            distance=None,
+            nodes=[],
+            edges=[],
+            status="limit_reached",
+            truncated=True,
+            termination_reason=(
+                "timeout_exceeded"
+                if _deadline_exceeded(deadline)
+                else "path_node_hydration_incomplete"
+            ),
+            nodes_visited=len(depth_map),
+            edges_scanned=edges_scanned,
+            db_rows_fetched=rows_fetched,
+        )
     path_nodes = [
         _to_node_view(
             nodes_by_id[nid],
@@ -1487,7 +1584,6 @@ def find_shortest_dependency_path(
             depth=idx,
         )
         for idx, nid in enumerate(path_node_ids)
-        if nid in nodes_by_id
     ]
     path_edges = _hydrate_edge_views(
         path_edges_orm,

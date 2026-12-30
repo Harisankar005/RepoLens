@@ -162,8 +162,8 @@ async def test_phase4_graph_publication_analysis_cycles_impact_and_isolation(
             )
             assert summary.total_nodes > 0
             assert summary.total_edges > 0
-            assert summary.cycle_count >= 1
-            assert summary.cyclic_node_count >= 2
+            assert summary.cycle_count is not None and summary.cycle_count >= 1
+            assert summary.cyclic_node_count is not None and summary.cyclic_node_count >= 2
 
             cycles, cyc_total, _ = detect_cycles(session, snapshot_id=snap1_id, node_type="file")
             assert cyc_total >= 1

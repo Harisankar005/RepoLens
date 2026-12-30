@@ -1040,4 +1040,70 @@ describe("RepoLens App", () => {
       screen.getByText(/Potential impact inferred from static AST dependencies/i),
     ).toBeInTheDocument();
   });
+
+  it("renders Unknown when legacy cycle summary scan is truncated", async () => {
+    const repoId = "44444444-4444-4444-4444-444444444444";
+    const snapId = "55555555-5555-5555-5555-555555555555";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/graph/summary")) {
+          return new Response(
+            JSON.stringify({
+              repository_id: repoId,
+              snapshot_id: snapId,
+              commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+              total_nodes: 100,
+              total_edges: 200,
+              node_counts_by_type: { file: 100 },
+              edge_counts_by_type: { imports: 200 },
+              edge_counts_by_target_kind: { internal: 200 },
+              resolution_counts: { resolved_internal: 200 },
+              cycle_count: null,
+              cyclic_node_count: null,
+              file_cycle_count: null,
+              symbol_cycle_count: 0,
+              cycle_summary_precomputed: false,
+              cycle_summary_truncated: true,
+              cycle_summary_truncation_reason: "Cycle scan reached internal edge limit.",
+              top_depended_files: [],
+              top_depended_symbols: [],
+              languages: { python: 100 },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            repository_id: repoId,
+            snapshot_id: snapId,
+            commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+            root_node: null,
+            nodes: [],
+            edges: [],
+            depth: 2,
+            direction: "both",
+            truncated: false,
+            truncation_reason: null,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    render(
+      <DependencyGraphPanel
+        repoId={repoId}
+        snapshotId={snapId}
+        languages={[{ language: "python", file_count: 100, line_count: 500, total_bytes: 5000 }]}
+        refreshToken={0}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Unknown")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Legacy scan truncated/i)).toBeInTheDocument();
+  });
 });

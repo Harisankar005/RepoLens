@@ -802,11 +802,13 @@ class GraphSummaryResponse(BaseModel):
     edge_counts_by_type: dict[str, int]
     edge_counts_by_target_kind: dict[str, int]
     resolution_counts: dict[str, int]
-    cycle_count: int
-    cyclic_node_count: int
-    file_cycle_count: int = 0
-    symbol_cycle_count: int = 0
+    cycle_count: int | None
+    cyclic_node_count: int | None
+    file_cycle_count: int | None = 0
+    symbol_cycle_count: int | None = 0
     cycle_summary_precomputed: bool = False
+    cycle_summary_truncated: bool = False
+    cycle_summary_truncation_reason: str | None = None
     top_depended_files: list[GraphNodeItem]
     top_depended_symbols: list[GraphNodeItem]
     languages: dict[str, int]
@@ -869,7 +871,13 @@ class GraphPathResponse(BaseModel):
     found: bool
     status: Literal["found", "not_found", "limit_reached"] = "not_found"
     truncated: bool = False
-    termination_reason: str | None = None
+    termination_reason: str | None = Field(
+        default=None,
+        description=(
+            "Reason path search stopped. Note: 'max_depth_reached' means no path was found "
+            "within the requested max_depth, not necessarily that no path exists."
+        ),
+    )
     nodes_visited: int = 0
     edges_scanned: int = 0
     distance: int | None

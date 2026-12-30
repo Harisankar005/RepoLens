@@ -452,18 +452,30 @@ export function DependencyGraphPanel({
             <p className="mt-0.5 flex items-center gap-1.5 font-mono text-lg font-bold">
               <RefreshCw
                 className={`h-4 w-4 ${
-                  summary.cycle_count > 0
-                    ? "text-rose-600 dark:text-rose-400"
-                    : "text-emerald-600 dark:text-emerald-400"
+                  summary.cycle_summary_truncated || summary.cycle_count === null
+                    ? "text-amber-600 dark:text-amber-400"
+                    : summary.cycle_count > 0
+                      ? "text-rose-600 dark:text-rose-400"
+                      : "text-emerald-600 dark:text-emerald-400"
                 }`}
                 aria-hidden="true"
               />
-              <span>{summary.cycle_count}</span>
+              <span>{summary.cycle_count === null ? "Unknown" : summary.cycle_count}</span>
             </p>
             <p className="text-secondary text-[11px]">
-              {summary.cyclic_node_count} cyclic nodes (
-              {summary.file_cycle_count ?? summary.cycle_count} file ·{" "}
-              {summary.symbol_cycle_count ?? 0} symbol)
+              {summary.cycle_summary_truncated || summary.cyclic_node_count === null ? (
+                <span>
+                  Legacy scan truncated (
+                  {summary.file_cycle_count === null ? "?" : (summary.file_cycle_count ?? "?")} file ·{" "}
+                  {summary.symbol_cycle_count === null ? "?" : (summary.symbol_cycle_count ?? "?")} symbol)
+                </span>
+              ) : (
+                <span>
+                  {summary.cyclic_node_count} cyclic nodes (
+                  {summary.file_cycle_count ?? summary.cycle_count ?? 0} file ·{" "}
+                  {summary.symbol_cycle_count ?? 0} symbol)
+                </span>
+              )}
             </p>
           </div>
           <div className="surface-muted rounded-lg p-3">

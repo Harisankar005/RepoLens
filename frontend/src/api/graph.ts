@@ -63,11 +63,13 @@ export interface GraphSummaryResponse {
   edge_counts_by_type: Record<string, number>;
   edge_counts_by_target_kind: Record<string, number>;
   resolution_counts: Record<string, number>;
-  cycle_count: number;
-  cyclic_node_count: number;
-  file_cycle_count?: number;
-  symbol_cycle_count?: number;
+  cycle_count: number | null;
+  cyclic_node_count: number | null;
+  file_cycle_count?: number | null;
+  symbol_cycle_count?: number | null;
   cycle_summary_precomputed?: boolean;
+  cycle_summary_truncated?: boolean;
+  cycle_summary_truncation_reason?: string | null;
   top_depended_files: GraphNodeItem[];
   top_depended_symbols: GraphNodeItem[];
   languages: Record<string, number>;

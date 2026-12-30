@@ -688,3 +688,199 @@ async def test_bridge_between_two_cycles_precomputed_summary_and_rag_isolation(
             assert rag_graph.prompt_block is None
     finally:
         db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_filtered_cycle_scan_sql_target_filter_and_legacy_summary_truncation() -> None:
+    """Filtered cycle scans filter target node_type in SQL before LIMIT so file->symbol
+    edges cannot hide file->file cycles; legacy snapshots propagate cycle truncation."""
+    settings = Settings()
+    _alembic_upgrade_head(settings.sqlalchemy_database_url())
+    db = Database(
+        settings.sqlalchemy_database_url(),
+        connect_timeout_seconds=settings.db_connect_timeout_seconds,
+    )
+    try:
+        with db.session_scope() as session:
+            now = utcnow()
+            slug = f"filter-cyc-{uuid.uuid4().hex[:8]}"
+            repo = Repository(
+                id=uuid.uuid4(),
+                canonical_url=f"https://github.com/repolens-it/{slug}",
+                owner="repolens-it",
+                name=slug,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(repo)
+            session.flush()
+            snap = Snapshot(
+                id=uuid.uuid4(),
+                repository_id=repo.id,
+                commit_sha="b" * 40,
+                branch_or_ref="main",
+                status="completed",
+                parser_config_version="ts-0.24-v1",
+                chunk_config={},
+                file_count=2,
+                graph_scc_computed=False,
+                started_at=now,
+                completed_at=now,
+                created_at=now,
+            )
+            session.add(snap)
+            session.flush()
+            repo.latest_snapshot_id = snap.id
+
+            f1 = IndexedFile(
+                id=uuid.uuid4(),
+                snapshot_id=snap.id,
+                path="a.py",
+                language="python",
+                size_bytes=20,
+                content_sha256="1" * 64,
+                line_count=2,
+                parse_status="parsed_ast",
+                created_at=now,
+            )
+            f2 = IndexedFile(
+                id=uuid.uuid4(),
+                snapshot_id=snap.id,
+                path="b.py",
+                language="python",
+                size_bytes=20,
+                content_sha256="2" * 64,
+                line_count=2,
+                parse_status="parsed_ast",
+                created_at=now,
+            )
+            session.add_all([f1, f2])
+            session.flush()
+
+            fn1 = GraphNode(
+                id=uuid.uuid4(),
+                snapshot_id=snap.id,
+                repository_id=repo.id,
+                node_key="file:a.py",
+                node_type="file",
+                label="a.py",
+                file_id=f1.id,
+                file_path="a.py",
+                is_external=False,
+                is_unresolved=False,
+                in_degree=1,
+                out_degree=11,
+                metadata_json={},
+                created_at=now,
+            )
+            fn2 = GraphNode(
+                id=uuid.uuid4(),
+                snapshot_id=snap.id,
+                repository_id=repo.id,
+                node_key="file:b.py",
+                node_type="file",
+                label="b.py",
+                file_id=f2.id,
+                file_path="b.py",
+                is_external=False,
+                is_unresolved=False,
+                in_degree=1,
+                out_degree=1,
+                metadata_json={},
+                created_at=now,
+            )
+            sym_nodes = [
+                GraphNode(
+                    id=uuid.uuid4(),
+                    snapshot_id=snap.id,
+                    repository_id=repo.id,
+                    node_key=f"symbol:a.py:s{i}",
+                    node_type="symbol",
+                    label=f"s{i}",
+                    file_id=f1.id,
+                    file_path="a.py",
+                    is_external=False,
+                    is_unresolved=False,
+                    in_degree=1,
+                    out_degree=0,
+                    metadata_json={},
+                    created_at=now,
+                )
+                for i in range(10)
+            ]
+            session.add_all([fn1, fn2, *sym_nodes])
+            session.flush()
+
+            edges = [
+                GraphEdge(
+                    id=uuid.uuid4(),
+                    snapshot_id=snap.id,
+                    repository_id=repo.id,
+                    edge_uid=f"fs-{i}",
+                    source_node_id=fn1.id,
+                    target_node_id=sn.id,
+                    source_file_id=f1.id,
+                    target_file_id=f1.id,
+                    edge_type="calls",
+                    target_kind="internal",
+                    resolution_status="resolved_internal",
+                    confidence=0.9,
+                    target_identifier=sn.label,
+                    metadata_json={},
+                    created_at=now,
+                )
+                for i, sn in enumerate(sym_nodes)
+            ]
+            edges.extend(
+                [
+                    GraphEdge(
+                        id=uuid.uuid4(),
+                        snapshot_id=snap.id,
+                        repository_id=repo.id,
+                        edge_uid="ff-ab",
+                        source_node_id=fn1.id,
+                        target_node_id=fn2.id,
+                        source_file_id=f1.id,
+                        target_file_id=f2.id,
+                        edge_type="imports",
+                        target_kind="internal",
+                        resolution_status="resolved_internal",
+                        confidence=1.0,
+                        target_identifier="b.py",
+                        metadata_json={},
+                        created_at=now,
+                    ),
+                    GraphEdge(
+                        id=uuid.uuid4(),
+                        snapshot_id=snap.id,
+                        repository_id=repo.id,
+                        edge_uid="ff-ba",
+                        source_node_id=fn2.id,
+                        target_node_id=fn1.id,
+                        source_file_id=f2.id,
+                        target_file_id=f1.id,
+                        edge_type="imports",
+                        target_kind="internal",
+                        resolution_status="resolved_internal",
+                        confidence=1.0,
+                        target_identifier="a.py",
+                        metadata_json={},
+                        created_at=now,
+                    ),
+                ]
+            )
+            session.add_all(edges)
+            session.flush()
+
+            # With 10 file->symbol edges and 2 file->file edges, max_scan_edges=2 must
+            # still find the 2-node file cycle because SQL filters target node_type before LIMIT.
+            file_cyc = detect_cycles_bounded(
+                session,
+                snapshot_id=snap.id,
+                node_type="file",
+                max_scan_edges=2,
+            )
+            assert file_cyc.total == 1
+            assert file_cyc.truncated is False
+    finally:
+        db.dispose()
