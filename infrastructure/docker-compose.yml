@@ -71,6 +71,10 @@ services:
       REPOLENS_RAG_RRF_K: ${REPOLENS_RAG_RRF_K:-60}
       REPOLENS_RAG_CONTEXT_TOKEN_BUDGET: ${REPOLENS_RAG_CONTEXT_TOKEN_BUDGET:-6000}
       REPOLENS_RAG_HNSW_EF_SEARCH: ${REPOLENS_RAG_HNSW_EF_SEARCH:-80}
+      REPOLENS_GITHUB_WEBHOOK_SECRET: ${REPOLENS_GITHUB_WEBHOOK_SECRET:-}
+      REPOLENS_SNAPSHOT_RETENTION_COUNT: ${REPOLENS_SNAPSHOT_RETENTION_COUNT:-5}
+      REPOLENS_SNAPSHOT_RETENTION_MAX_AGE_DAYS: ${REPOLENS_SNAPSHOT_RETENTION_MAX_AGE_DAYS:-30}
+    stop_grace_period: 30s
     ports:
       - "${REPOLENS_API_PORT:-8000}:8000"
     depends_on:
@@ -119,6 +123,23 @@ services:
       REPOLENS_RAG_RRF_K: ${REPOLENS_RAG_RRF_K:-60}
       REPOLENS_RAG_CONTEXT_TOKEN_BUDGET: ${REPOLENS_RAG_CONTEXT_TOKEN_BUDGET:-6000}
       REPOLENS_RAG_HNSW_EF_SEARCH: ${REPOLENS_RAG_HNSW_EF_SEARCH:-80}
+      REPOLENS_INCREMENTAL_GIT_FETCH_DEPTH: ${REPOLENS_INCREMENTAL_GIT_FETCH_DEPTH:-50}
+      REPOLENS_AUTO_EMBED_ON_INCREMENTAL: ${REPOLENS_AUTO_EMBED_ON_INCREMENTAL:-true}
+      REPOLENS_SNAPSHOT_RETENTION_COUNT: ${REPOLENS_SNAPSHOT_RETENTION_COUNT:-5}
+      REPOLENS_SNAPSHOT_RETENTION_MAX_AGE_DAYS: ${REPOLENS_SNAPSHOT_RETENTION_MAX_AGE_DAYS:-30}
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, redis; r=redis.from_url(os.environ['REPOLENS_REDIS_URL']); assert r.ping()",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     depends_on:
       postgres:
         condition: service_healthy
@@ -137,6 +158,12 @@ services:
     restart: unless-stopped
     ports:
       - "3000:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
     depends_on:
       backend:
         condition: service_healthy
