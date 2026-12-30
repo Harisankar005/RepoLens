@@ -35,8 +35,9 @@ const FALLBACK_CAPABILITIES: PhaseCapability[] = [
     id: "dependency-graph",
     name: "Dependency Graph Extraction & Explorer",
     target_phase: "Phase 4",
-    status: "planned",
-    summary: "Static import and symbol-reference graphs rendered interactively.",
+    status: "implemented",
+    summary:
+      "Tree-sitter import, call, inheritance, and interface graphs with Tarjan SCC cycles, blast-radius impact analysis, and interactive UI.",
   },
   {
     id: "incremental-sync",
@@ -56,7 +57,7 @@ export function ArchitectureOverview({ capabilities }: ArchitectureOverviewProps
         Subsystem Implementation Status
       </h2>
       <p className="text-secondary mt-1 text-sm">
-        Phases 1–3 are active and verified; Phase 4–5 capabilities remain explicitly marked as
+        Phases 1–4 are active and verified; Phase 5 capabilities remain explicitly marked as
         planned until implemented and tested.
       </p>
 

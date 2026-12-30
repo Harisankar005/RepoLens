@@ -202,7 +202,7 @@ export function App() {
       </main>
 
       <footer className="mx-auto w-full max-w-6xl px-6 py-6 text-xs text-secondary">
-        RepoLens · Open-Source Codebase Intelligence · Phase 3 Hybrid Retrieval &amp;
+        RepoLens · Open-Source Codebase Intelligence · Phase 4 Dependency Graph &amp;
         Citation-Backed RAG
       </footer>
     </div>
