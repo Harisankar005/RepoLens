@@ -459,10 +459,28 @@ class IndexingPipeline:
 
                 parse_duration_ms = (time.perf_counter() - parse_started) * 1000.0
 
-                self._raise_if_aborted(control)
+                self._update_stage(
+                    control,
+                    current_stage="building_graph",
+                    processed_files=discovered_count,
+                    produced_chunks=len(chunk_inputs),
+                    extracted_symbols=len(symbol_inputs),
+                )
+                last_cancel_poll = time.monotonic()
+
+                def _graph_abort_check() -> None:
+                    nonlocal last_cancel_poll
+                    self._raise_if_aborted(control)
+                    now_mono = time.monotonic()
+                    if now_mono - last_cancel_poll >= 0.5:
+                        last_cancel_poll = now_mono
+                        if self._is_cancelled(control):
+                            raise JobCancelledException()
+
                 graph_result = build_snapshot_dependency_graph(
                     parsed_files=parsed_graph_inputs,
                     go_module_path=go_module_path,
+                    abort_check=_graph_abort_check,
                 )
 
                 # Stage 8: Atomic fenced persistence of immutable snapshot & job completion
@@ -498,6 +516,11 @@ class IndexingPipeline:
                         symbols=symbol_inputs,
                         graph_nodes=graph_result.nodes,
                         graph_edges=graph_result.edges,
+                        graph_cycle_count=graph_result.cycle_count,
+                        graph_cyclic_node_count=graph_result.cyclic_node_count,
+                        graph_file_cycle_count=graph_result.file_cycle_count,
+                        graph_symbol_cycle_count=graph_result.symbol_cycle_count,
+                        graph_scc_computed=True,
                         statement_timeout_ms=remaining_ms,
                     )
                     snapshot_id = snapshot.id

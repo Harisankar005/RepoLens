@@ -51,6 +51,7 @@ class GraphNodePersistInput:
     is_unresolved: bool
     in_degree: int = 0
     out_degree: int = 0
+    scc_id: str | None = None
     metadata_json: dict[str, Any] = field(default_factory=dict)
 
 
@@ -87,6 +88,10 @@ class SnapshotGraphExtractionResult:
     unresolved_count: int
     ambiguous_count: int
     duplicate_edges_collapsed: int
+    cycle_count: int = 0
+    cyclic_node_count: int = 0
+    file_cycle_count: int = 0
+    symbol_cycle_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +114,7 @@ class GraphNodeView:
     in_degree: int
     out_degree: int
     in_cycle: bool = False
+    scc_id: str | None = None
     depth: int = 0
     metadata_json: dict[str, Any] = field(default_factory=dict)
 

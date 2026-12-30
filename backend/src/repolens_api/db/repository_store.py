@@ -587,6 +587,11 @@ def publish_snapshot_atomically(
     symbols: list[SymbolPersistInput],
     graph_nodes: list[GraphNodePersistInput] | None = None,
     graph_edges: list[GraphEdgePersistInput] | None = None,
+    graph_cycle_count: int = 0,
+    graph_cyclic_node_count: int = 0,
+    graph_file_cycle_count: int = 0,
+    graph_symbol_cycle_count: int = 0,
+    graph_scc_computed: bool = True,
 ) -> Snapshot:
     """Persist an indexed snapshot and promote it atomically as the repository's latest."""
     import time
@@ -609,6 +614,11 @@ def publish_snapshot_atomically(
         symbol_count=len(symbols),
         graph_node_count=len(resolved_graph_nodes),
         graph_edge_count=len(resolved_graph_edges),
+        graph_cycle_count=graph_cycle_count,
+        graph_cyclic_node_count=graph_cyclic_node_count,
+        graph_file_cycle_count=graph_file_cycle_count,
+        graph_symbol_cycle_count=graph_symbol_cycle_count,
+        graph_scc_computed=graph_scc_computed,
         total_source_bytes=total_source_bytes,
         clone_duration_ms=round(clone_duration_ms, 2),
         parse_duration_ms=round(parse_duration_ms, 2),
@@ -754,6 +764,7 @@ def publish_snapshot_atomically(
                     is_unresolved=n.is_unresolved,
                     in_degree=n.in_degree,
                     out_degree=n.out_degree,
+                    scc_id=n.scc_id,
                     metadata_json=n.metadata_json,
                     created_at=now,
                 )
@@ -846,6 +857,11 @@ def publish_snapshot_and_complete_job(
     symbols: list[SymbolPersistInput],
     graph_nodes: list[GraphNodePersistInput] | None = None,
     graph_edges: list[GraphEdgePersistInput] | None = None,
+    graph_cycle_count: int = 0,
+    graph_cyclic_node_count: int = 0,
+    graph_file_cycle_count: int = 0,
+    graph_symbol_cycle_count: int = 0,
+    graph_scc_computed: bool = True,
     statement_timeout_ms: int | None = None,
 ) -> Snapshot:
     """Atomically verify job ownership & non-cancellation, publish snapshot, and complete job.
@@ -893,6 +909,11 @@ def publish_snapshot_and_complete_job(
         symbols=symbols,
         graph_nodes=graph_nodes,
         graph_edges=graph_edges,
+        graph_cycle_count=graph_cycle_count,
+        graph_cyclic_node_count=graph_cyclic_node_count,
+        graph_file_cycle_count=graph_file_cycle_count,
+        graph_symbol_cycle_count=graph_symbol_cycle_count,
+        graph_scc_computed=graph_scc_computed,
     )
     mark_job_completed(
         session,

@@ -7,6 +7,7 @@ import posixpath
 import re
 import sys
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +20,7 @@ from repolens_api.graph.models import (
     SnapshotGraphExtractionResult,
     TargetKind,
 )
+from repolens_api.graph.scc import compute_sccs
 from repolens_api.indexing.parser import ExtractedSymbol, ParsedAstResult
 
 _GO_MODULE_RE = re.compile(r"^\s*module\s+(\S+)", re.MULTILINE)
@@ -587,14 +589,17 @@ class _SnapshotResolver:
                     if is_submodule_import and mod_obj:
                         sym = self._resolve_symbol_in_file(t_file, member)
                     else:
-                        target_sym_name = (
-                            f"{binding.imported_symbol}.{member}"
-                            if mod_obj and binding.imported_symbol
-                            else (binding.imported_symbol or member)
-                        )
-                        sym = self._resolve_symbol_in_file(t_file, target_sym_name)
-                        if sym is None and binding.imported_symbol == "default":
+                        if mod_obj and binding.imported_symbol == "default":
                             sym = self._resolve_symbol_in_file(t_file, member)
+                        else:
+                            target_sym_name = (
+                                f"{binding.imported_symbol}.{member}"
+                                if mod_obj and binding.imported_symbol
+                                else (binding.imported_symbol or member)
+                            )
+                            sym = self._resolve_symbol_in_file(t_file, target_sym_name)
+                            if sym is None and binding.imported_symbol == "default":
+                                sym = self._resolve_symbol_in_file(t_file, member)
                     if sym is not None:
                         return (
                             symbol_node_key(t_file, sym.qualified_name),
@@ -615,7 +620,12 @@ class _SnapshotResolver:
                         {"via": "imported_file_fallback"},
                     )
                 if t_kind == "external":
-                    ext_target = f"{binding.module_specifier}.{binding.imported_symbol or member}"
+                    if mod_obj and binding.imported_symbol == "default":
+                        ext_target = f"{binding.module_specifier}.{member}"
+                    else:
+                        ext_target = (
+                            f"{binding.module_specifier}.{binding.imported_symbol or member}"
+                        )
                     return (
                         external_node_key(lang, ext_target),
                         None,
@@ -739,12 +749,17 @@ def build_snapshot_dependency_graph(
     *,
     parsed_files: list[ParsedFileInput],
     go_module_path: str | None = None,
+    abort_check: Callable[[], None] | None = None,
 ) -> SnapshotGraphExtractionResult:
     """Extract, resolve, and deduplicate the dependency graph for an indexed snapshot."""
+    if abort_check is not None:
+        abort_check()
     resolver = _SnapshotResolver(parsed_files=parsed_files, go_module_path=go_module_path)
     nodes_by_key: dict[str, GraphNodePersistInput] = {}
 
     for pf in sorted(parsed_files, key=lambda item: item.file_path):
+        if abort_check is not None:
+            abort_check()
         fkey = file_node_key(pf.file_path)
         nodes_by_key[fkey] = GraphNodePersistInput(
             node_key=fkey,
@@ -783,6 +798,8 @@ def build_snapshot_dependency_graph(
     duplicate_collapsed = 0
 
     for pf in sorted(parsed_files, key=lambda item: item.file_path):
+        if abort_check is not None:
+            abort_check()
         file_hints = extract_file_dependency_hints(
             file_path=pf.file_path,
             source_bytes=pf.source_bytes,
@@ -821,22 +838,45 @@ def build_snapshot_dependency_graph(
                 effective_edge_type = "implements"
 
             if tgt_key not in nodes_by_key:
-                is_ext = tgt_kind == "external"
-                is_unres = tgt_kind == "unresolved"
-                nodes_by_key[tgt_key] = GraphNodePersistInput(
-                    node_key=tgt_key,
-                    node_type="external_module" if is_ext else "unresolved",
-                    label=hint.target_identifier[:512],
-                    qualified_name=hint.target_identifier,
-                    language=pf.language,
-                    file_path=None,
-                    symbol_qualified_name=None,
-                    start_line=None,
-                    end_line=None,
-                    is_external=is_ext,
-                    is_unresolved=is_unres,
-                    metadata_json=meta,
-                )
+                if tgt_kind == "internal" and tgt_file is not None and tgt_sym is not None:
+                    resolved_sym = resolver.symbol_by_file_qname.get((tgt_file, tgt_sym))
+                    tgt_lang = resolver.files_by_path[tgt_file].language
+                    nodes_by_key[tgt_key] = GraphNodePersistInput(
+                        node_key=tgt_key,
+                        node_type="symbol",
+                        label=tgt_sym,
+                        qualified_name=tgt_sym,
+                        language=tgt_lang,
+                        file_path=tgt_file,
+                        symbol_qualified_name=tgt_sym,
+                        start_line=resolved_sym.start_line if resolved_sym else None,
+                        end_line=resolved_sym.end_line if resolved_sym else None,
+                        is_external=False,
+                        is_unresolved=False,
+                        metadata_json={
+                            "symbol_type": resolved_sym.symbol_type if resolved_sym else "variable"
+                        },
+                    )
+                elif tgt_kind == "internal" and tgt_file is not None:
+                    tgt_key = file_node_key(tgt_file)
+                    tgt_sym = None
+                else:
+                    is_ext = tgt_kind == "external"
+                    is_unres = tgt_kind == "unresolved"
+                    nodes_by_key[tgt_key] = GraphNodePersistInput(
+                        node_key=tgt_key,
+                        node_type="external_module" if is_ext else "unresolved",
+                        label=hint.target_identifier[:512],
+                        qualified_name=hint.target_identifier,
+                        language=pf.language,
+                        file_path=None,
+                        symbol_qualified_name=None,
+                        start_line=None,
+                        end_line=None,
+                        is_external=is_ext,
+                        is_unresolved=is_unres,
+                        metadata_json=meta,
+                    )
 
             uid = _edge_uid(
                 source_node_key=src_key,
@@ -870,11 +910,44 @@ def build_snapshot_dependency_graph(
                 metadata_json=combined_meta,
             )
 
+    if abort_check is not None:
+        abort_check()
+
     in_deg: dict[str, int] = defaultdict(int)
     out_deg: dict[str, int] = defaultdict(int)
+    full_adj: dict[str, list[str]] = defaultdict(list)
+    file_adj: dict[str, list[str]] = defaultdict(list)
+    symbol_adj: dict[str, list[str]] = defaultdict(list)
+
     for edge in edges_by_uid.values():
         out_deg[edge.source_node_key] += 1
         in_deg[edge.target_node_key] += 1
+        if edge.target_kind == "internal":
+            src_node = nodes_by_key.get(edge.source_node_key)
+            tgt_node = nodes_by_key.get(edge.target_node_key)
+            if src_node is not None and tgt_node is not None:
+                full_adj[edge.source_node_key].append(edge.target_node_key)
+                full_adj.setdefault(edge.target_node_key, [])
+                if src_node.node_type == "file" and tgt_node.node_type == "file":
+                    file_adj[edge.source_node_key].append(edge.target_node_key)
+                    file_adj.setdefault(edge.target_node_key, [])
+                elif src_node.node_type == "symbol" and tgt_node.node_type == "symbol":
+                    symbol_adj[edge.source_node_key].append(edge.target_node_key)
+                    symbol_adj.setdefault(edge.target_node_key, [])
+
+    for adj_map in (full_adj, file_adj, symbol_adj):
+        for k in adj_map:
+            adj_map[k] = sorted(set(adj_map[k]))
+
+    full_sccs = compute_sccs(full_adj)
+    file_sccs = compute_sccs(file_adj)
+    symbol_sccs = compute_sccs(symbol_adj)
+
+    scc_by_node_key: dict[str, str] = {}
+    for idx, comp in enumerate(full_sccs, start=1):
+        scc_label = f"scc-{idx}"
+        for nk in comp:
+            scc_by_node_key[nk] = scc_label
 
     final_nodes = [
         GraphNodePersistInput(
@@ -891,6 +964,7 @@ def build_snapshot_dependency_graph(
             is_unresolved=n.is_unresolved,
             in_degree=in_deg[n.node_key],
             out_degree=out_deg[n.node_key],
+            scc_id=scc_by_node_key.get(n.node_key),
             metadata_json=n.metadata_json,
         )
         for n in sorted(nodes_by_key.values(), key=lambda item: item.node_key)
@@ -910,4 +984,8 @@ def build_snapshot_dependency_graph(
         unresolved_count=unresolved,
         ambiguous_count=ambiguous,
         duplicate_edges_collapsed=duplicate_collapsed,
+        cycle_count=len(full_sccs),
+        cyclic_node_count=len(scc_by_node_key),
+        file_cycle_count=len(file_sccs),
+        symbol_cycle_count=len(symbol_sccs),
     )

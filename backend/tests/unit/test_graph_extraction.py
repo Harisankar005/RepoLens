@@ -263,3 +263,63 @@ def test_duplicate_edges_are_collapsed_and_degrees_match() -> None:
         actual_in = sum(1 for e in graph.edges if e.target_node_key == n.node_key)
         assert by_key[n.node_key].out_degree == actual_out
         assert by_key[n.node_key].in_degree == actual_in
+
+
+def test_default_import_member_calls_and_const_symbol_promotion() -> None:
+    files = {
+        "src/helpers.ts": (
+            "typescript",
+            "export const normalizeText = (s: string) => s.trim();\n",
+        ),
+        "src/index.ts": (
+            "typescript",
+            "import lodash from 'lodash';\n"
+            "import { normalizeText } from './helpers';\n\n"
+            "export function run(v: string): string {\n"
+            "  return lodash.trim(normalizeText(v));\n"
+            "}\n",
+        ),
+    }
+    graph = build_snapshot_dependency_graph(parsed_files=_parse_files(files))
+
+    # External default import member access must resolve to lodash.trim, not lodash.default
+    assert any(
+        e.edge_type == "calls"
+        and e.target_node_key == "external:typescript:lodash.trim"
+        and e.target_kind == "external"
+        for e in graph.edges
+    )
+    assert not any("lodash.default" in e.target_node_key for e in graph.edges)
+
+    # Referenced const/variable symbol must be materialized as node_type='symbol', not 'unresolved'
+    helper_node = next(
+        (n for n in graph.nodes if n.node_key == "symbol:src/helpers.ts#normalizeText"),
+        None,
+    )
+    assert helper_node is not None
+    assert helper_node.node_type == "symbol"
+    assert helper_node.is_external is False
+    assert helper_node.is_unresolved is False
+    assert helper_node.file_path == "src/helpers.ts"
+
+
+def test_build_snapshot_dependency_graph_honors_abort_check() -> None:
+    import pytest
+
+    files = {
+        "a.py": ("python", "def a():\n    return 1\n"),
+        "b.py": ("python", "def b():\n    return 2\n"),
+    }
+    calls = 0
+
+    def _abort_after_one() -> None:
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise TimeoutError("deadline expired")
+
+    with pytest.raises(TimeoutError, match="deadline expired"):
+        build_snapshot_dependency_graph(
+            parsed_files=_parse_files(files),
+            abort_check=_abort_after_one,
+        )
