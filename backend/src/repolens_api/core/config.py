@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_format: Literal["json", "text"] = "json"
 
-    api_host: str = "0.0.0.0"
+    api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     cors_origins: list[str] = Field(
         default_factory=lambda: [
@@ -42,14 +42,14 @@ class Settings(BaseSettings):
 
     database_url: SecretStr = Field(
         default=SecretStr(
-            "postgresql://repolens:repolens_dev_password_change_me@localhost:5432/repolens"
+            "postgresql://repolens:repolens_dev_password_change_me@127.0.0.1:5432/repolens"
         ),
         validation_alias=AliasChoices("REPOLENS_DATABASE_URL", "DATABASE_URL"),
     )
     db_connect_timeout_seconds: float = Field(default=2.0, gt=0.1, le=30.0)
 
     redis_url: SecretStr = Field(
-        default=SecretStr("redis://localhost:6379/0"),
+        default=SecretStr("redis://127.0.0.1:6379/0"),
         validation_alias=AliasChoices("REPOLENS_REDIS_URL", "REDIS_URL"),
     )
     redis_connect_timeout_seconds: float = Field(default=2.0, gt=0.1, le=30.0)

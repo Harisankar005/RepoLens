@@ -9,8 +9,6 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-repolens}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-repolens_dev_password_change_me}
       POSTGRES_DB: ${POSTGRES_DB:-repolens}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - repolens_pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
@@ -26,8 +24,6 @@ services:
     container_name: repolens-redis
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
     volumes:
       - repolens_redisdata:/data
     healthcheck:
@@ -56,7 +52,7 @@ services:
       REPOLENS_LOG_FORMAT: ${REPOLENS_LOG_FORMAT:-json}
       REPOLENS_API_HOST: 0.0.0.0
       REPOLENS_API_PORT: 8000
-      REPOLENS_CORS_ORIGINS: ${REPOLENS_CORS_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173","http://localhost:3000"]}
+      REPOLENS_CORS_ORIGINS: ${REPOLENS_CORS_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173","http://localhost:3000","http://127.0.0.1:3000"]}
       REPOLENS_DATABASE_URL: postgresql://${POSTGRES_USER:-repolens}:${POSTGRES_PASSWORD:-repolens_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-repolens}
       REPOLENS_REDIS_URL: redis://redis:6379/0
       REPOLENS_JOB_MAX_ATTEMPTS: ${REPOLENS_JOB_MAX_ATTEMPTS:-3}
@@ -76,7 +72,7 @@ services:
       REPOLENS_SNAPSHOT_RETENTION_MAX_AGE_DAYS: ${REPOLENS_SNAPSHOT_RETENTION_MAX_AGE_DAYS:-30}
     stop_grace_period: 30s
     ports:
-      - "${REPOLENS_API_PORT:-8000}:8000"
+      - "${REPOLENS_API_BIND_IP:-127.0.0.1}:${REPOLENS_API_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -153,11 +149,11 @@ services:
       context: ../frontend
       dockerfile: Dockerfile
       args:
-        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://127.0.0.1:8000}
     container_name: repolens-frontend
     restart: unless-stopped
     ports:
-      - "3000:8080"
+      - "${REPOLENS_FRONTEND_BIND_IP:-127.0.0.1}:${REPOLENS_FRONTEND_PORT:-3000}:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"]
       interval: 15s
