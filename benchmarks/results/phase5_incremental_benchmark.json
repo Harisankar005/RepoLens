@@ -1,0 +1,476 @@
+{
+  "benchmark": "phase5_incremental_indexing",
+  "generated_at_utc": "2026-12-30T16:00:04.336770+00:00",
+  "environment": {
+    "python": "3.12.7",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+    "embedding_provider": "deterministic_test",
+    "embedding_model": "gemini-embedding-001",
+    "embedding_dimensions": 1536,
+    "runs_per_scenario": 5
+  },
+  "dataset": {
+    "polyglot_corpus_files": 62,
+    "languages": [
+      "python",
+      "typescript",
+      "go"
+    ],
+    "sha_baseline": "c6a9b65f44c8198e5160bb55476c7968c0882666"
+  },
+  "scenarios": [
+    {
+      "scenario": "one_file_modification",
+      "runs": 5,
+      "full_timing": {
+        "median_ms": 2312.552,
+        "p95_ms": 2604.957,
+        "runs_ms": [
+          2312.552,
+          2154.0,
+          1232.304,
+          2652.41,
+          2415.148
+        ]
+      },
+      "incremental_timing": {
+        "median_ms": 2902.134,
+        "p95_ms": 3009.15,
+        "runs_ms": [
+          3031.938,
+          2917.998,
+          1696.056,
+          1991.659,
+          2902.134
+        ]
+      },
+      "speedup_x": 0.8,
+      "full_peak_mem_mib": 2.127,
+      "inc_peak_mem_mib": 3.0,
+      "effective_mode": "incremental",
+      "fallback_reason": null,
+      "files_total": 62,
+      "files_reused": 61,
+      "files_reparsed": 1,
+      "chunks_total": 122,
+      "chunks_reused": 120,
+      "chunks_recomputed": 2,
+      "graph_recompute_ms": 59.72,
+      "inc_persist_ms": 662.62,
+      "full_persist_ms": 858.62,
+      "embedding_full_requests": 4,
+      "embedding_inc_requests": 1,
+      "embedding_cache_hits": 121,
+      "embedding_cache_hit_rate": 0.9918,
+      "logical_equivalence_passed": true
+    },
+    {
+      "scenario": "multi_file_modification",
+      "runs": 5,
+      "full_timing": {
+        "median_ms": 1941.696,
+        "p95_ms": 1991.145,
+        "runs_ms": [
+          1996.433,
+          1969.993,
+          1235.837,
+          1941.696,
+          1778.43
+        ]
+      },
+      "incremental_timing": {
+        "median_ms": 2673.594,
+        "p95_ms": 3039.845,
+        "runs_ms": [
+          2673.594,
+          3106.111,
+          1650.537,
+          2044.378,
+          2774.78
+        ]
+      },
+      "speedup_x": 0.73,
+      "full_peak_mem_mib": 2.057,
+      "inc_peak_mem_mib": 2.746,
+      "effective_mode": "incremental",
+      "fallback_reason": null,
+      "files_total": 62,
+      "files_reused": 58,
+      "files_reparsed": 4,
+      "chunks_total": 122,
+      "chunks_reused": 114,
+      "chunks_recomputed": 8,
+      "graph_recompute_ms": 81.21,
+      "inc_persist_ms": 674.3,
+      "full_persist_ms": 542.58,
+      "embedding_full_requests": 4,
+      "embedding_inc_requests": 1,
+      "embedding_cache_hits": 118,
+      "embedding_cache_hit_rate": 0.9672,
+      "logical_equivalence_passed": true
+    },
+    {
+      "scenario": "added_and_deleted_files",
+      "runs": 5,
+      "full_timing": {
+        "median_ms": 1826.376,
+        "p95_ms": 1939.926,
+        "runs_ms": [
+          1837.223,
+          1965.601,
+          1811.667,
+          1826.376,
+          1819.796
+        ]
+      },
+      "incremental_timing": {
+        "median_ms": 2499.039,
+        "p95_ms": 2585.053,
+        "runs_ms": [
+          2597.882,
+          2533.735,
+          2499.039,
+          2470.715,
+          2494.33
+        ]
+      },
+      "speedup_x": 0.73,
+      "full_peak_mem_mib": 2.115,
+      "inc_peak_mem_mib": 2.686,
+      "effective_mode": "incremental",
+      "fallback_reason": null,
+      "files_total": 63,
+      "files_reused": 61,
+      "files_reparsed": 2,
+      "chunks_total": 124,
+      "chunks_reused": 120,
+      "chunks_recomputed": 4,
+      "graph_recompute_ms": 45.8,
+      "inc_persist_ms": 584.25,
+      "full_persist_ms": 564.55,
+      "embedding_full_requests": 4,
+      "embedding_inc_requests": 1,
+      "embedding_cache_hits": 120,
+      "embedding_cache_hit_rate": 0.9677,
+      "logical_equivalence_passed": true
+    },
+    {
+      "scenario": "file_renames",
+      "runs": 5,
+      "full_timing": {
+        "median_ms": 2084.789,
+        "p95_ms": 2492.685,
+        "runs_ms": [
+          2084.789,
+          2136.52,
+          2581.726,
+          1219.577,
+          1293.263
+        ]
+      },
+      "incremental_timing": {
+        "median_ms": 2693.932,
+        "p95_ms": 2738.996,
+        "runs_ms": [
+          2736.292,
+          2693.932,
+          2739.672,
+          2329.567,
+          1683.338
+        ]
+      },
+      "speedup_x": 0.77,
+      "full_peak_mem_mib": 2.057,
+      "inc_peak_mem_mib": 2.741,
+      "effective_mode": "incremental",
+      "fallback_reason": null,
+      "files_total": 62,
+      "files_reused": 61,
+      "files_reparsed": 1,
+      "chunks_total": 122,
+      "chunks_reused": 120,
+      "chunks_recomputed": 2,
+      "graph_recompute_ms": 24.63,
+      "inc_persist_ms": 442.97,
+      "full_persist_ms": 426.28,
+      "embedding_full_requests": 4,
+      "embedding_inc_requests": 1,
+      "embedding_cache_hits": 120,
+      "embedding_cache_hit_rate": 0.9836,
+      "logical_equivalence_passed": true
+    },
+    {
+      "scenario": "dependency_and_module_config_change",
+      "runs": 5,
+      "full_timing": {
+        "median_ms": 1867.29,
+        "p95_ms": 1964.536,
+        "runs_ms": [
+          1198.309,
+          1980.623,
+          1900.189,
+          1867.29,
+          1828.518
+        ]
+      },
+      "incremental_timing": {
+        "median_ms": 2464.195,
+        "p95_ms": 2787.387,
+        "runs_ms": [
+          1677.818,
+          2541.994,
+          2848.735,
+          2464.195,
+          2460.713
+        ]
+      },
+      "speedup_x": 0.76,
+      "full_peak_mem_mib": 2.048,
+      "inc_peak_mem_mib": 2.683,
+      "effective_mode": "incremental",
+      "fallback_reason": null,
+      "files_total": 62,
+      "files_reused": 60,
+      "files_reparsed": 2,
+      "chunks_total": 122,
+      "chunks_reused": 119,
+      "chunks_recomputed": 3,
+      "graph_recompute_ms": 39.28,
+      "inc_persist_ms": 559.56,
+      "full_persist_ms": 580.88,
+      "embedding_full_requests": 4,
+      "embedding_inc_requests": 1,
+      "embedding_cache_hits": 120,
+      "embedding_cache_hit_rate": 0.9836,
+      "logical_equivalence_passed": true
+    },
+    {
+      "scenario": "no_change_update",
+      "runs": 5,
+      "full_timing": {
+        "median_ms": 1873.515,
+        "p95_ms": 2043.504,
+        "runs_ms": [
+          2061.136,
+          1873.515,
+          1199.338,
+          1224.778,
+          1972.974
+        ]
+      },
+      "incremental_timing": {
+        "median_ms": 864.171,
+        "p95_ms": 880.29,
+        "runs_ms": [
+          864.171,
+          874.125,
+          498.186,
+          491.104,
+          881.831
+        ]
+      },
+      "speedup_x": 2.17,
+      "full_peak_mem_mib": 2.056,
+      "inc_peak_mem_mib": 1.178,
+      "effective_mode": "no_change",
+      "fallback_reason": "no_change_same_commit",
+      "files_total": 62,
+      "files_reused": 62,
+      "files_reparsed": 0,
+      "chunks_total": 122,
+      "chunks_reused": 122,
+      "chunks_recomputed": 0,
+      "graph_recompute_ms": 169.63,
+      "inc_persist_ms": 570.43,
+      "full_persist_ms": 615.01,
+      "embedding_full_requests": 4,
+      "embedding_inc_requests": 0,
+      "embedding_cache_hits": 122,
+      "embedding_cache_hit_rate": 1.0,
+      "logical_equivalence_passed": true
+    },
+    {
+      "scenario": "non_ancestor_commit_fallback",
+      "runs": 5,
+      "full_timing": {
+        "median_ms": 1344.349,
+        "p95_ms": 1750.986,
+        "runs_ms": [
+          1851.911,
+          1247.489,
+          1347.282,
+          1344.349,
+          1331.137
+        ]
+      },
+      "incremental_timing": {
+        "median_ms": 1730.191,
+        "p95_ms": 2356.567,
+        "runs_ms": [
+          2482.178,
+          1854.126,
+          1556.287,
+          1730.191,
+          1521.316
+        ]
+      },
+      "speedup_x": 1.0,
+      "effective_mode": "full",
+      "fallback_reason": "history_unavailable",
+      "logical_equivalence_passed": true
+    },
+    {
+      "scenario": "cancellation_and_interrupted_update",
+      "runs": 1,
+      "incremental_timing": {
+        "median_ms": 15.987,
+        "p95_ms": 15.987,
+        "runs_ms": [
+          15.987
+        ]
+      },
+      "prior_snapshot_preserved": true,
+      "final_status": "cancelled"
+    }
+  ],
+  "webhook_to_ready": {
+    "median_ms": 1758.259,
+    "p95_ms": 1997.366,
+    "runs_ms": [
+      2055.977,
+      1686.687,
+      1730.87,
+      1762.924,
+      1758.259
+    ]
+  },
+  "real_repository_commit_pair": {
+    "repository": "pallets/itsdangerous",
+    "base_commit_sha": "73ad98e8629e67a85bf47a525aa7e5c8489e447c",
+    "target_commit_sha": "672971d66a2ef9f85151e53283113f33d642dabd",
+    "full_wall_ms": 1756.856,
+    "incremental_wall_ms": 2744.191,
+    "speedup_x": 0.64,
+    "files_reused": 42,
+    "files_reparsed": 7,
+    "equivalence": {
+      "equivalent": true,
+      "mismatched_sections": [],
+      "file_count": 49,
+      "chunk_count": 197,
+      "symbol_count": 169,
+      "graph_node_count": 289,
+      "graph_edge_count": 463
+    }
+  },
+  "logical_equivalence_summary": {
+    "all_passed": true,
+    "reports": [
+      {
+        "scenario": "one_file_modification",
+        "equivalent": true,
+        "mismatched_sections": [],
+        "file_count": 62,
+        "chunk_count": 122,
+        "symbol_count": 82,
+        "graph_node_count": 146,
+        "graph_edge_count": 153
+      },
+      {
+        "scenario": "multi_file_modification",
+        "equivalent": true,
+        "mismatched_sections": [],
+        "file_count": 62,
+        "chunk_count": 122,
+        "symbol_count": 82,
+        "graph_node_count": 146,
+        "graph_edge_count": 153
+      },
+      {
+        "scenario": "added_and_deleted_files",
+        "equivalent": true,
+        "mismatched_sections": [],
+        "file_count": 63,
+        "chunk_count": 124,
+        "symbol_count": 82,
+        "graph_node_count": 147,
+        "graph_edge_count": 153
+      },
+      {
+        "scenario": "file_renames",
+        "equivalent": true,
+        "mismatched_sections": [],
+        "file_count": 62,
+        "chunk_count": 122,
+        "symbol_count": 82,
+        "graph_node_count": 146,
+        "graph_edge_count": 153
+      },
+      {
+        "scenario": "dependency_and_module_config_change",
+        "equivalent": true,
+        "mismatched_sections": [],
+        "file_count": 62,
+        "chunk_count": 122,
+        "symbol_count": 82,
+        "graph_node_count": 147,
+        "graph_edge_count": 153
+      },
+      {
+        "scenario": "no_change_update",
+        "equivalent": true,
+        "mismatched_sections": [],
+        "file_count": 62,
+        "chunk_count": 122,
+        "symbol_count": 82,
+        "graph_node_count": 146,
+        "graph_edge_count": 153
+      },
+      {
+        "scenario": "non_ancestor_commit_fallback",
+        "equivalent": true,
+        "mismatched_sections": [],
+        "file_count": 62,
+        "chunk_count": 121,
+        "symbol_count": 81,
+        "graph_node_count": 144,
+        "graph_edge_count": 152
+      },
+      {
+        "scenario": "real_repo_itsdangerous",
+        "equivalent": true,
+        "mismatched_sections": [],
+        "file_count": 49,
+        "chunk_count": 197,
+        "symbol_count": 169,
+        "graph_node_count": 289,
+        "graph_edge_count": 463
+      }
+    ]
+  },
+  "database_storage": {
+    "total_bytes": 1646657536,
+    "total_mib": 1570.375,
+    "by_table_bytes": {
+      "snapshots": 401408,
+      "files": 24952832,
+      "code_chunks": 800636928,
+      "symbols": 72499200,
+      "chunk_embeddings": 477937664,
+      "graph_nodes": 64921600,
+      "graph_edges": 205225984,
+      "webhook_deliveries": 81920
+    }
+  },
+  "live_gemini_regression_check": {
+    "model_name": "gemini-3.5-flash-lite",
+    "mode": "lexical_rag_only",
+    "answerable_verified": true,
+    "answerable_grounding_status": "verified",
+    "unanswerable_abstained": true,
+    "unanswerable_grounding_status": "insufficient_evidence",
+    "total_tokens": 1087
+  },
+  "failures": []
+}
