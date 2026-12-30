@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-30T04:53:34.919344+00:00",
+  "generated_at_utc": "2026-12-30T10:30:56.251326+00:00",
   "dataset_version": "1.0.0",
   "environment": {
     "platform": "Windows-11-10.0.26300-SP0",
@@ -34,17 +34,17 @@
         "provider_requests_pass1": 76,
         "total_tokens_pass1": 341006,
         "estimated_cost_usd_pass1": 0.051151,
-        "pass1_elapsed_ms": 6563.63,
-        "pass1_throughput_chunks_per_sec": 366.41,
+        "pass1_elapsed_ms": 10332.03,
+        "pass1_throughput_chunks_per_sec": 232.77,
         "cache_hits_pass2_warm": 2405,
         "cache_hit_rate_pass2_warm": 1.0,
         "provider_requests_pass2_warm": 0,
-        "pass2_elapsed_ms": 3142.15,
-        "time_saved_on_repeat_ms": 3421.49,
+        "pass2_elapsed_ms": 3238.34,
+        "time_saved_on_repeat_ms": 7093.69,
         "embedding_rows": 2405,
-        "global_chunk_embeddings_bytes": 284868608,
-        "global_hnsw_index_bytes": 98369536,
-        "global_tsv_index_bytes": 18333696
+        "global_chunk_embeddings_bytes": 272449536,
+        "global_hnsw_index_bytes": 101957632,
+        "global_tsv_index_bytes": 25362432
       },
       {
         "repository": "pallets/click",
@@ -57,17 +57,17 @@
         "provider_requests_pass1": 63,
         "total_tokens_pass1": 475419,
         "estimated_cost_usd_pass1": 0.071313,
-        "pass1_elapsed_ms": 6028.97,
-        "pass1_throughput_chunks_per_sec": 333.06,
+        "pass1_elapsed_ms": 6112.27,
+        "pass1_throughput_chunks_per_sec": 328.52,
         "cache_hits_pass2_warm": 2008,
         "cache_hit_rate_pass2_warm": 1.0,
         "provider_requests_pass2_warm": 0,
-        "pass2_elapsed_ms": 2730.77,
-        "time_saved_on_repeat_ms": 3298.21,
+        "pass2_elapsed_ms": 2821.39,
+        "time_saved_on_repeat_ms": 3290.89,
         "embedding_rows": 2008,
-        "global_chunk_embeddings_bytes": 285581312,
-        "global_hnsw_index_bytes": 98369536,
-        "global_tsv_index_bytes": 18333696
+        "global_chunk_embeddings_bytes": 279724032,
+        "global_hnsw_index_bytes": 101957632,
+        "global_tsv_index_bytes": 25362432
       },
       {
         "repository": "colinhacks/zod",
@@ -80,17 +80,17 @@
         "provider_requests_pass1": 232,
         "total_tokens_pass1": 1896542,
         "estimated_cost_usd_pass1": 0.284481,
-        "pass1_elapsed_ms": 23129.34,
-        "pass1_throughput_chunks_per_sec": 319.64,
+        "pass1_elapsed_ms": 24356.74,
+        "pass1_throughput_chunks_per_sec": 303.53,
         "cache_hits_pass2_warm": 7393,
         "cache_hit_rate_pass2_warm": 1.0,
         "provider_requests_pass2_warm": 0,
-        "pass2_elapsed_ms": 10790.67,
-        "time_saved_on_repeat_ms": 12338.67,
+        "pass2_elapsed_ms": 10787.69,
+        "time_saved_on_repeat_ms": 13569.04,
         "embedding_rows": 7393,
-        "global_chunk_embeddings_bytes": 391872512,
-        "global_hnsw_index_bytes": 101957632,
-        "global_tsv_index_bytes": 19251200
+        "global_chunk_embeddings_bytes": 424476672,
+        "global_hnsw_index_bytes": 125902848,
+        "global_tsv_index_bytes": 25362432
       }
     ],
     "totals": {
@@ -110,17 +110,17 @@
       "vector_search_mode": "hnsw",
       "total_queries": 48,
       "answerable_queries": 45,
-      "recall_at_5": 0.4667,
-      "recall_at_10": 0.6444,
-      "mrr": 0.3705,
-      "ndcg_at_10": 0.4256,
+      "recall_at_5": 0.863,
+      "recall_at_10": 0.9074,
+      "mrr": 0.8954,
+      "ndcg_at_10": 0.8855,
       "category_recall_at_10": {
-        "behavioral_explanation": 0.6667,
-        "configuration_validation": 0.6667,
-        "cross_file_relationship": 0.1667,
-        "error_handling": 0.8333,
-        "implementation_location": 0.6667,
-        "symbol_lookup": 0.7778
+        "behavioral_explanation": 1.0,
+        "configuration_validation": 1.0,
+        "cross_file_relationship": 0.6389,
+        "error_handling": 0.9167,
+        "implementation_location": 0.8333,
+        "symbol_lookup": 1.0
       },
       "latency": {
         "query_embedding": {
@@ -136,203 +136,32 @@
           "stdev_ms": 0.0
         },
         "lexical_db": {
-          "mean_ms": 927.667,
-          "median_ms": 515.3,
-          "p95_ms": 2268.368,
-          "stdev_ms": 791.484
+          "mean_ms": 238.436,
+          "median_ms": 153.06,
+          "p95_ms": 539.763,
+          "stdev_ms": 165.771
         },
         "total_retrieval": {
-          "mean_ms": 927.744,
-          "median_ms": 515.38,
-          "p95_ms": 2268.486,
-          "stdev_ms": 791.489
+          "mean_ms": 238.518,
+          "median_ms": 153.125,
+          "p95_ms": 539.869,
+          "stdev_ms": 165.775
         }
       },
-      "failed_queries_count": 13,
+      "failed_queries_count": 1,
       "failed_queries": [
         {
-          "id": "gin-eval-01",
-          "repository": "gin-gonic/gin",
-          "category": "symbol_lookup",
-          "question": "Where is Params.ByName implemented and how does it retrieve a route parameter by key?",
-          "expected_files": [
-            "tree.go"
-          ],
-          "top3_retrieved_files": [
-            "routes_test.go",
-            "routes_test.go",
-            "routes_test.go"
-          ]
-        },
-        {
-          "id": "gin-eval-09",
-          "repository": "gin-gonic/gin",
-          "category": "behavioral_explanation",
-          "question": "How does Context.Copy create a goroutine-safe copy of an HTTP request context?",
-          "expected_files": [
-            "context.go"
-          ],
-          "top3_retrieved_files": [
-            "context_test.go",
-            "context_test.go",
-            "context_test.go"
-          ]
-        },
-        {
-          "id": "gin-eval-10",
-          "repository": "gin-gonic/gin",
-          "category": "cross_file_relationship",
-          "question": "How do Context.Param and tree.Params.ByName work together when reading named URL path parameters?",
-          "expected_files": [
-            "context.go",
-            "tree.go"
-          ],
-          "top3_retrieved_files": [
-            "routes_test.go",
-            "routes_test.go",
-            "routes_test.go"
-          ]
-        },
-        {
-          "id": "gin-eval-11",
-          "repository": "gin-gonic/gin",
-          "category": "cross_file_relationship",
-          "question": "How does Context.ShouldBindJSON invoke default JSON decoding and struct validation across context and binding packages?",
-          "expected_files": [
-            "binding/binding.go",
-            "binding/json.go",
-            "context.go"
-          ],
-          "top3_retrieved_files": [
-            "context_test.go",
-            "context_test.go",
-            "context_test.go"
-          ]
-        },
-        {
-          "id": "click-eval-05",
-          "repository": "pallets/click",
+          "id": "zod-eval-06",
+          "repository": "colinhacks/zod",
           "category": "implementation_location",
-          "question": "Where does Click define _LazyFile and how does it defer opening files until accessed?",
+          "question": "Where are codec helpers encode, decode, safeEncode, and safeDecode defined in Zod classic?",
           "expected_files": [
-            "src/click/utils.py"
+            "packages/zod/src/v4/classic/parse.ts"
           ],
           "top3_retrieved_files": [
-            "tests/test_basic.py",
-            "src/click/utils.py",
-            "src/click/types.py"
-          ]
-        },
-        {
-          "id": "click-eval-06",
-          "repository": "pallets/click",
-          "category": "implementation_location",
-          "question": "Where is ProgressBar ETA and progress iteration implemented in Click?",
-          "expected_files": [
-            "src/click/_termui_impl.py"
-          ],
-          "top3_retrieved_files": [
-            "examples/termui/termui.py",
-            "tests/unit/test__termui_impl/test_ProgressBar.py",
-            "tests/unit/test__termui_impl/test_ProgressBar.py"
-          ]
-        },
-        {
-          "id": "click-eval-09",
-          "repository": "pallets/click",
-          "category": "behavioral_explanation",
-          "question": "How does CliRunner.isolation capture stdout/stderr and preserve stdin handling during test runs?",
-          "expected_files": [
-            "src/click/testing.py"
-          ],
-          "top3_retrieved_files": [
-            "tests/test_testing.py",
-            "tests/test_testing.py",
-            "tests/test_testing.py"
-          ]
-        },
-        {
-          "id": "click-eval-11",
-          "repository": "pallets/click",
-          "category": "cross_file_relationship",
-          "question": "How does Command.invoke emit a deprecation warning before calling the underlying callback?",
-          "expected_files": [
-            "src/click/core.py"
-          ],
-          "top3_retrieved_files": [
-            "tests/test_context.py",
-            "src/click/core.py",
-            "tests/test_context.py"
-          ]
-        },
-        {
-          "id": "click-eval-12",
-          "repository": "pallets/click",
-          "category": "configuration_validation",
-          "question": "How does Path.convert validate path readability, writability, and symlink resolution?",
-          "expected_files": [
-            "src/click/types.py"
-          ],
-          "top3_retrieved_files": [
-            "tests/unit/test_types/test_Path.py",
-            "tests/unit/test_types/test_Path.py",
-            "tests/typing/typing_path.py"
-          ]
-        },
-        {
-          "id": "zod-eval-01",
-          "repository": "colinhacks/zod",
-          "category": "symbol_lookup",
-          "question": "Where is the $constructor helper function defined in Zod v4 core?",
-          "expected_files": [
-            "packages/zod/src/v4/core/core.ts"
-          ],
-          "top3_retrieved_files": [
-            "packages/zod/src/v4/classic/schemas.ts",
-            "packages/zod/src/v4/mini/schemas.ts",
-            "packages/zod/src/v4/core/schemas.ts"
-          ]
-        },
-        {
-          "id": "zod-eval-09",
-          "repository": "colinhacks/zod",
-          "category": "behavioral_explanation",
-          "question": "How does formatError recursively handle invalid_key and invalid_element union/map issues?",
-          "expected_files": [
-            "packages/zod/src/v4/core/errors.ts"
-          ],
-          "top3_retrieved_files": [
-            "packages/zod/src/v4/classic/tests/intersection.test.ts",
-            "packages/zod/src/v4/core/tests/locales/el.test.ts",
-            "packages/zod/src/v4/core/tests/locales/uz.test.ts"
-          ]
-        },
-        {
-          "id": "zod-eval-11",
-          "repository": "colinhacks/zod",
-          "category": "cross_file_relationship",
-          "question": "How does classic/schemas.ts wire default localeError and memoizer configurations from core?",
-          "expected_files": [
-            "packages/zod/src/v4/classic/schemas.ts"
-          ],
-          "top3_retrieved_files": [
-            "packages/docs/content/error-customization.mdx",
-            "packages/bench/error-construction-breakdown.ts",
-            "packages/zod/src/v4/classic/tests/default-locale.test.ts"
-          ]
-        },
-        {
-          "id": "zod-eval-12",
-          "repository": "colinhacks/zod",
-          "category": "configuration_validation",
-          "question": "How do _whenHasSize and _whenHasLength guard runtime check execution in core/checks.ts?",
-          "expected_files": [
-            "packages/zod/src/v4/core/checks.ts"
-          ],
-          "top3_retrieved_files": [
-            "packages/zod/src/v4/core/serialize.ts",
-            "packages/docs/content/packages/core.mdx",
-            "packages/zod/src/v4/core/compile.ts"
+            "packages/docs/content/codecs.mdx",
+            "packages/bench/compile-codec-direction.ts",
+            "packages/docs/content/codecs.mdx"
           ]
         }
       ]
@@ -356,16 +185,16 @@
       },
       "latency": {
         "query_embedding": {
-          "mean_ms": 0.409,
-          "median_ms": 0.4,
-          "p95_ms": 0.49,
-          "stdev_ms": 0.058
+          "mean_ms": 0.393,
+          "median_ms": 0.375,
+          "p95_ms": 0.549,
+          "stdev_ms": 0.065
         },
         "dense_db": {
-          "mean_ms": 81.257,
-          "median_ms": 71.465,
-          "p95_ms": 108.069,
-          "stdev_ms": 17.951
+          "mean_ms": 81.02,
+          "median_ms": 68.18,
+          "p95_ms": 104.811,
+          "stdev_ms": 20.227
         },
         "lexical_db": {
           "mean_ms": 0.0,
@@ -374,10 +203,10 @@
           "stdev_ms": 0.0
         },
         "total_retrieval": {
-          "mean_ms": 81.749,
-          "median_ms": 71.92,
-          "p95_ms": 108.599,
-          "stdev_ms": 17.94
+          "mean_ms": 81.499,
+          "median_ms": 68.71,
+          "p95_ms": 105.273,
+          "stdev_ms": 20.204
         }
       },
       "failed_queries_count": 13,
@@ -585,16 +414,16 @@
       },
       "latency": {
         "query_embedding": {
-          "mean_ms": 0.384,
-          "median_ms": 0.385,
-          "p95_ms": 0.459,
-          "stdev_ms": 0.05
+          "mean_ms": 0.382,
+          "median_ms": 0.36,
+          "p95_ms": 0.576,
+          "stdev_ms": 0.077
         },
         "dense_db": {
-          "mean_ms": 90.567,
-          "median_ms": 84.535,
-          "p95_ms": 109.489,
-          "stdev_ms": 11.525
+          "mean_ms": 101.346,
+          "median_ms": 93.01,
+          "p95_ms": 125.74,
+          "stdev_ms": 13.637
         },
         "lexical_db": {
           "mean_ms": 0.0,
@@ -603,10 +432,10 @@
           "stdev_ms": 0.0
         },
         "total_retrieval": {
-          "mean_ms": 91.035,
-          "median_ms": 84.995,
-          "p95_ms": 109.911,
-          "stdev_ms": 11.513
+          "mean_ms": 101.813,
+          "median_ms": 93.435,
+          "p95_ms": 126.219,
+          "stdev_ms": 13.624
         }
       },
       "failed_queries_count": 13,
@@ -800,114 +629,58 @@
       "vector_search_mode": "hnsw",
       "total_queries": 48,
       "answerable_queries": 45,
-      "recall_at_5": 0.5852,
-      "recall_at_10": 0.7407,
-      "mrr": 0.4633,
-      "ndcg_at_10": 0.5223,
+      "recall_at_5": 0.7519,
+      "recall_at_10": 0.8852,
+      "mrr": 0.6827,
+      "ndcg_at_10": 0.7141,
       "category_recall_at_10": {
-        "behavioral_explanation": 0.7778,
-        "configuration_validation": 0.6667,
-        "cross_file_relationship": 0.6389,
-        "error_handling": 0.75,
-        "implementation_location": 0.5556,
-        "symbol_lookup": 1.0
+        "behavioral_explanation": 1.0,
+        "configuration_validation": 1.0,
+        "cross_file_relationship": 0.7222,
+        "error_handling": 0.9167,
+        "implementation_location": 0.7778,
+        "symbol_lookup": 0.8889
       },
       "latency": {
         "query_embedding": {
-          "mean_ms": 0.34,
-          "median_ms": 0.34,
-          "p95_ms": 0.377,
-          "stdev_ms": 0.019
+          "mean_ms": 0.369,
+          "median_ms": 0.35,
+          "p95_ms": 0.522,
+          "stdev_ms": 0.074
         },
         "dense_db": {
-          "mean_ms": 78.192,
-          "median_ms": 68.525,
-          "p95_ms": 104.175,
-          "stdev_ms": 16.046
+          "mean_ms": 79.979,
+          "median_ms": 68.615,
+          "p95_ms": 112.198,
+          "stdev_ms": 18.966
         },
         "lexical_db": {
-          "mean_ms": 925.432,
-          "median_ms": 515.89,
-          "p95_ms": 2227.895,
-          "stdev_ms": 778.586
+          "mean_ms": 248.322,
+          "median_ms": 157.04,
+          "p95_ms": 530.768,
+          "stdev_ms": 158.4
         },
         "total_retrieval": {
-          "mean_ms": 1004.489,
-          "median_ms": 582.495,
-          "p95_ms": 2329.554,
-          "stdev_ms": 793.568
+          "mean_ms": 329.26,
+          "median_ms": 223.995,
+          "p95_ms": 638.388,
+          "stdev_ms": 176.353
         }
       },
-      "failed_queries_count": 8,
+      "failed_queries_count": 2,
       "failed_queries": [
         {
-          "id": "gin-eval-09",
-          "repository": "gin-gonic/gin",
-          "category": "behavioral_explanation",
-          "question": "How does Context.Copy create a goroutine-safe copy of an HTTP request context?",
-          "expected_files": [
-            "context.go"
-          ],
-          "top3_retrieved_files": [
-            "context_test.go",
-            "context_test.go",
-            "context_test.go"
-          ]
-        },
-        {
-          "id": "gin-eval-12",
-          "repository": "gin-gonic/gin",
-          "category": "configuration_validation",
-          "question": "How does binding.Default choose the right Binding implementation based on HTTP method and Content-Type?",
-          "expected_files": [
-            "binding/binding.go"
-          ],
-          "top3_retrieved_files": [
-            "binding/binding.go",
-            "binding/binding_nomsgpack.go",
-            "binding/binding_test.go"
-          ]
-        },
-        {
-          "id": "click-eval-06",
+          "id": "click-eval-03",
           "repository": "pallets/click",
-          "category": "implementation_location",
-          "question": "Where is ProgressBar ETA and progress iteration implemented in Click?",
+          "category": "symbol_lookup",
+          "question": "Where is _make_default_short_help implemented for truncating command help descriptions?",
           "expected_files": [
-            "src/click/_termui_impl.py"
+            "src/click/utils.py"
           ],
           "top3_retrieved_files": [
-            "src/click/termui.py",
-            "docs/utils.md",
-            "tests/integration/test__termui_impl/test_ProgressBar.py"
-          ]
-        },
-        {
-          "id": "click-eval-09",
-          "repository": "pallets/click",
-          "category": "behavioral_explanation",
-          "question": "How does CliRunner.isolation capture stdout/stderr and preserve stdin handling during test runs?",
-          "expected_files": [
-            "src/click/testing.py"
-          ],
-          "top3_retrieved_files": [
-            "tests/test_testing.py",
-            "tests/test_testing.py",
-            "tests/test_testing.py"
-          ]
-        },
-        {
-          "id": "zod-eval-04",
-          "repository": "colinhacks/zod",
-          "category": "implementation_location",
-          "question": "Where is _email implemented in Zod v4 core/api.ts?",
-          "expected_files": [
-            "packages/zod/src/v4/core/api.ts"
-          ],
-          "top3_retrieved_files": [
-            "packages/zod/src/v4/mini/schemas.ts",
-            "packages/zod/src/v4/classic/schemas.ts",
-            "packages/zod/src/v4/classic/tests/global-config.test.ts"
+            "src/click/core.py",
+            "src/click/core.py",
+            "src/click/core.py"
           ]
         },
         {
@@ -919,37 +692,9 @@
             "packages/zod/src/v4/classic/parse.ts"
           ],
           "top3_retrieved_files": [
+            "packages/docs/content/codecs.mdx",
             "packages/zod/src/v4/mini/tests/codec.test.ts",
-            "packages/zod/src/v4/classic/tests/codec.test.ts",
             "packages/zod/src/v4/classic/tests/codec.test.ts"
-          ]
-        },
-        {
-          "id": "zod-eval-12",
-          "repository": "colinhacks/zod",
-          "category": "configuration_validation",
-          "question": "How do _whenHasSize and _whenHasLength guard runtime check execution in core/checks.ts?",
-          "expected_files": [
-            "packages/zod/src/v4/core/checks.ts"
-          ],
-          "top3_retrieved_files": [
-            "packages/zod/src/v4/core/compile.ts",
-            "packages/zod/src/v4/core/api.ts",
-            "packages/zod/src/v4/core/checks.ts"
-          ]
-        },
-        {
-          "id": "zod-eval-15",
-          "repository": "colinhacks/zod",
-          "category": "error_handling",
-          "question": "How does node() in core/errors.ts guard against prototype pollution when building treeified error objects?",
-          "expected_files": [
-            "packages/zod/src/v4/core/errors.ts"
-          ],
-          "top3_retrieved_files": [
-            "packages/docs/content/error-formatting.mdx",
-            "packages/zod/src/v4/core/errors.ts",
-            "packages/zod/src/v4/core/errors.ts"
           ]
         }
       ]
@@ -957,68 +702,83 @@
   },
   "hnsw_vs_exact_top10_overlap": 1.0,
   "retrieval_held_out_hybrid_repeat_run": {
-    "pass1_total_median_ms": 582.495,
-    "pass2_total_median_ms": 580.83,
-    "pass1_total_p95_ms": 2329.554,
-    "pass2_total_p95_ms": 2322.861
+    "pass1_total_median_ms": 223.995,
+    "pass2_total_median_ms": 225.65,
+    "pass1_total_p95_ms": 638.388,
+    "pass2_total_p95_ms": 614.446
   },
   "retrieval_dev_hybrid": {
     "mode": "hybrid",
     "vector_search_mode": "hnsw",
     "total_queries": 21,
     "answerable_queries": 18,
-    "recall_at_5": 0.6944,
-    "recall_at_10": 0.8611,
-    "mrr": 0.6454,
-    "ndcg_at_10": 0.6533,
+    "recall_at_5": 0.6389,
+    "recall_at_10": 0.8333,
+    "mrr": 0.7068,
+    "ndcg_at_10": 0.6643,
     "category_recall_at_10": {
       "behavioral_explanation": 1.0,
       "configuration_validation": 0.8333,
-      "cross_file_relationship": 0.6667,
+      "cross_file_relationship": 0.5,
       "error_handling": 1.0,
-      "implementation_location": 1.0,
-      "symbol_lookup": 0.6667
+      "implementation_location": 0.6667,
+      "symbol_lookup": 1.0
     },
     "latency": {
       "query_embedding": {
-        "mean_ms": 0.335,
-        "median_ms": 0.33,
-        "p95_ms": 0.37,
-        "stdev_ms": 0.018
+        "mean_ms": 0.337,
+        "median_ms": 0.34,
+        "p95_ms": 0.36,
+        "stdev_ms": 0.017
       },
       "dense_db": {
-        "mean_ms": 78.928,
-        "median_ms": 67.72,
-        "p95_ms": 108.04,
-        "stdev_ms": 18.597
+        "mean_ms": 80.612,
+        "median_ms": 69.47,
+        "p95_ms": 115.43,
+        "stdev_ms": 19.754
       },
       "lexical_db": {
-        "mean_ms": 1028.896,
-        "median_ms": 537.36,
-        "p95_ms": 2281.79,
-        "stdev_ms": 854.598
+        "mean_ms": 247.301,
+        "median_ms": 159.45,
+        "p95_ms": 471.97,
+        "stdev_ms": 158.368
       },
       "total_retrieval": {
-        "mean_ms": 1108.682,
-        "median_ms": 604.32,
-        "p95_ms": 2384.35,
-        "stdev_ms": 872.777
+        "mean_ms": 328.801,
+        "median_ms": 223.77,
+        "p95_ms": 581.78,
+        "stdev_ms": 176.313
       }
     },
-    "failed_queries_count": 1,
+    "failed_queries_count": 2,
     "failed_queries": [
       {
-        "id": "click-dev-01",
+        "id": "click-dev-02",
         "repository": "pallets/click",
-        "category": "symbol_lookup",
-        "question": "Where is the pass_context decorator defined in Click?",
+        "category": "implementation_location",
+        "question": "Where is CliRunner.invoke implemented to execute Click commands in tests?",
         "expected_files": [
-          "src/click/decorators.py"
+          "src/click/testing.py"
         ],
         "top3_retrieved_files": [
-          "tests/unit/test_decorators/test_pass_meta_key.py",
-          "tests/test_context.py",
-          "tests/test_context.py"
+          "tests/test_testing.py",
+          "tests/test_testing.py",
+          "tests/test_stream_lifecycle.py"
+        ]
+      },
+      {
+        "id": "zod-dev-04",
+        "repository": "colinhacks/zod",
+        "category": "cross_file_relationship",
+        "question": "How do classic/parse.ts safeParse and classic/errors.ts ZodRealError connect to core._safeParse?",
+        "expected_files": [
+          "packages/zod/src/v4/classic/errors.ts",
+          "packages/zod/src/v4/classic/parse.ts"
+        ],
+        "top3_retrieved_files": [
+          "packages/zod/src/v4/core/parse.ts",
+          "packages/zod/src/v4/classic/parse.ts",
+          "packages/zod/src/v4/classic/parse.ts"
         ]
       }
     ]
@@ -1029,33 +789,41 @@
     "model_name": "gemini-helium-test-double",
     "human_verified_semantic_correctness": false,
     "citation_validity_rate": 1.0,
-    "total_citations_emitted": 96,
-    "verified_citations": 96,
-    "citation_precision_vs_ground_truth": 0.2778,
-    "citation_recall_vs_ground_truth": 0.4444,
+    "total_citations_emitted": 86,
+    "verified_citations": 86,
+    "citation_precision_vs_ground_truth": 0.3889,
+    "citation_recall_vs_ground_truth": 0.563,
     "abstention": {
       "accuracy": 0.9375,
-      "precision": 0.0,
-      "recall": 0.0,
-      "tp": 0,
-      "fp": 0,
-      "fn": 3,
-      "tn": 45
+      "answerable_accuracy": 0.9333,
+      "precision": 0.5,
+      "recall": 1.0,
+      "balanced_accuracy": 0.9667,
+      "confusion_matrix": {
+        "tp_unanswerable_abstained": 3,
+        "fn_unanswerable_answered": 0,
+        "fp_answerable_abstained": 3,
+        "tn_answerable_answered": 42
+      },
+      "tp": 3,
+      "fp": 3,
+      "fn": 0,
+      "tn": 42
     },
     "unsupported_claim_rate": 0.0,
     "streaming_completion_rate": 1.0,
     "latency": {
       "generation": {
-        "mean_ms": 0.17,
-        "median_ms": 0.17,
-        "p95_ms": 0.239,
-        "stdev_ms": 0.038
+        "mean_ms": 0.934,
+        "median_ms": 0.88,
+        "p95_ms": 1.985,
+        "stdev_ms": 0.636
       },
       "end_to_end": {
-        "mean_ms": 1004.727,
-        "median_ms": 578.63,
-        "p95_ms": 2354.639,
-        "stdev_ms": 793.938
+        "mean_ms": 326.991,
+        "median_ms": 231.515,
+        "p95_ms": 618.579,
+        "stdev_ms": 170.279
       }
     }
   },
@@ -1065,34 +833,420 @@
     "model_name": "gemini-helium-test-double",
     "human_verified_semantic_correctness": false,
     "citation_validity_rate": 1.0,
-    "total_citations_emitted": 12,
-    "verified_citations": 12,
+    "total_citations_emitted": 0,
+    "verified_citations": 0,
     "citation_precision_vs_ground_truth": 0.0,
     "citation_recall_vs_ground_truth": 0.0,
     "abstention": {
-      "accuracy": 0.0,
-      "precision": 0.0,
-      "recall": 0.0,
-      "tp": 0,
+      "accuracy": 1.0,
+      "answerable_accuracy": 0.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "balanced_accuracy": 1.0,
+      "confusion_matrix": {
+        "tp_unanswerable_abstained": 6,
+        "fn_unanswerable_answered": 0,
+        "fp_answerable_abstained": 0,
+        "tn_answerable_answered": 0
+      },
+      "tp": 6,
       "fp": 0,
-      "fn": 6,
+      "fn": 0,
       "tn": 0
     },
     "unsupported_claim_rate": 0.0,
     "streaming_completion_rate": 1.0,
     "latency": {
       "generation": {
-        "mean_ms": 0.19,
-        "median_ms": 0.19,
-        "p95_ms": 0.235,
-        "stdev_ms": 0.037
+        "mean_ms": 0.0,
+        "median_ms": 0.0,
+        "p95_ms": 0.0,
+        "stdev_ms": 0.0
       },
       "end_to_end": {
-        "mean_ms": 1022.735,
-        "median_ms": 586.02,
-        "p95_ms": 2207.325,
-        "stdev_ms": 886.933
+        "mean_ms": 323.413,
+        "median_ms": 219.765,
+        "p95_ms": 581.805,
+        "stdev_ms": 189.175
       }
     }
+  },
+  "rag_answerability_balanced": {
+    "evaluated_queries": 30,
+    "provider_name": "deterministic_test",
+    "model_name": "gemini-helium-test-double",
+    "human_verified_semantic_correctness": false,
+    "citation_validity_rate": 1.0,
+    "total_citations_emitted": 34,
+    "verified_citations": 34,
+    "citation_precision_vs_ground_truth": 0.5,
+    "citation_recall_vs_ground_truth": 0.8667,
+    "abstention": {
+      "accuracy": 0.9333,
+      "answerable_accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 0.8667,
+      "balanced_accuracy": 0.9333,
+      "confusion_matrix": {
+        "tp_unanswerable_abstained": 13,
+        "fn_unanswerable_answered": 2,
+        "fp_answerable_abstained": 0,
+        "tn_answerable_answered": 15
+      },
+      "tp": 13,
+      "fp": 0,
+      "fn": 2,
+      "tn": 15
+    },
+    "unsupported_claim_rate": 0.0,
+    "streaming_completion_rate": 1.0,
+    "latency": {
+      "generation": {
+        "mean_ms": 0.365,
+        "median_ms": 0.345,
+        "p95_ms": 1.0,
+        "stdev_ms": 0.379
+      },
+      "end_to_end": {
+        "mean_ms": 333.606,
+        "median_ms": 210.39,
+        "p95_ms": 684.444,
+        "stdev_ms": 221.635
+      }
+    },
+    "per_class_accuracy": {
+      "ambiguous_question": {
+        "total": 3,
+        "correct": 3,
+        "accuracy": 1.0
+      },
+      "answerable": {
+        "total": 15,
+        "correct": 15,
+        "accuracy": 1.0
+      },
+      "misleading_premise": {
+        "total": 3,
+        "correct": 1,
+        "accuracy": 0.3333
+      },
+      "nonexistent_symbol": {
+        "total": 3,
+        "correct": 3,
+        "accuracy": 1.0
+      },
+      "unrelated_topic": {
+        "total": 3,
+        "correct": 3,
+        "accuracy": 1.0
+      },
+      "unsupported_claim": {
+        "total": 3,
+        "correct": 3,
+        "accuracy": 1.0
+      }
+    },
+    "details": [
+      {
+        "id": "ans-gin-01",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-gin-02",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-gin-03",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-gin-04",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-gin-05",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-gin-06",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "unrelated_topic",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-gin-07",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "nonexistent_symbol",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-gin-08",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "unsupported_claim",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-gin-09",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "ambiguous_question",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-gin-10",
+        "repository": "gin-gonic/gin",
+        "answerability_class": "misleading_premise",
+        "should_abstain": true,
+        "abstained": false,
+        "correct": false,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-click-01",
+        "repository": "pallets/click",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-click-02",
+        "repository": "pallets/click",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-click-03",
+        "repository": "pallets/click",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-click-04",
+        "repository": "pallets/click",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-click-05",
+        "repository": "pallets/click",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-click-06",
+        "repository": "pallets/click",
+        "answerability_class": "unrelated_topic",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-click-07",
+        "repository": "pallets/click",
+        "answerability_class": "nonexistent_symbol",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-click-08",
+        "repository": "pallets/click",
+        "answerability_class": "unsupported_claim",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-click-09",
+        "repository": "pallets/click",
+        "answerability_class": "ambiguous_question",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-click-10",
+        "repository": "pallets/click",
+        "answerability_class": "misleading_premise",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-zod-01",
+        "repository": "colinhacks/zod",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-zod-02",
+        "repository": "colinhacks/zod",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-zod-03",
+        "repository": "colinhacks/zod",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-zod-04",
+        "repository": "colinhacks/zod",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-zod-05",
+        "repository": "colinhacks/zod",
+        "answerability_class": "answerable",
+        "should_abstain": false,
+        "abstained": false,
+        "correct": true,
+        "grounding_status": "verified",
+        "citations_count": 2
+      },
+      {
+        "id": "ans-zod-06",
+        "repository": "colinhacks/zod",
+        "answerability_class": "unrelated_topic",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-zod-07",
+        "repository": "colinhacks/zod",
+        "answerability_class": "nonexistent_symbol",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-zod-08",
+        "repository": "colinhacks/zod",
+        "answerability_class": "unsupported_claim",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-zod-09",
+        "repository": "colinhacks/zod",
+        "answerability_class": "ambiguous_question",
+        "should_abstain": true,
+        "abstained": true,
+        "correct": true,
+        "grounding_status": "insufficient_evidence",
+        "citations_count": 0
+      },
+      {
+        "id": "ans-zod-10",
+        "repository": "colinhacks/zod",
+        "answerability_class": "misleading_premise",
+        "should_abstain": true,
+        "abstained": false,
+        "correct": false,
+        "grounding_status": "verified",
+        "citations_count": 2
+      }
+    ]
   }
 }

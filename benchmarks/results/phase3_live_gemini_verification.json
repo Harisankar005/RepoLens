@@ -1,0 +1,1096 @@
+{
+  "generated_at_utc": "2026-12-30T10:40:51.598006+00:00",
+  "is_live_gemini": true,
+  "repository": {
+    "name": "pallets/itsdangerous",
+    "repo_url": "https://github.com/pallets/itsdangerous",
+    "commit_sha": "672971d66a2ef9f85151e53283113f33d642dabd",
+    "language": "python"
+  },
+  "embedding_model": "gemini-embedding-001",
+  "embedding_dimensions": 1536,
+  "embedding_config_version": "emb-live-v1",
+  "generation_model": "gemini-3.5-flash-lite",
+  "accessible_account_models": {
+    "models/gemini-4-argon": [
+      "generateContent",
+      "countTokens",
+      "batchGenerateContent"
+    ],
+    "models/gemini-4-carbon": [
+      "generateContent",
+      "countTokens",
+      "batchGenerateContent"
+    ],
+    "models/gemini-4-hydrogen": [
+      "generateContent",
+      "countTokens",
+      "batchGenerateContent"
+    ],
+    "models/gemini-4-neon": [
+      "generateContent",
+      "countTokens",
+      "batchGenerateContent"
+    ],
+    "models/gemini-helium": [
+      "generateContent",
+      "countTokens",
+      "batchGenerateContent"
+    ],
+    "models/gemini-4-helium": [
+      "generateContent",
+      "countTokens",
+      "batchGenerateContent"
+    ],
+    "models/gemini-embedding-001": [
+      "embedContent",
+      "countTextTokens",
+      "countTokens",
+      "asyncBatchEmbedContent"
+    ],
+    "models/gemini-embedding-2": [
+      "embedContent",
+      "countTextTokens",
+      "countTokens",
+      "asyncBatchEmbedContent"
+    ]
+  },
+  "probe_query_vector_dims": 1536,
+  "probe_query_vector_l2_norm": 1.0,
+  "probe_query_tokens_reported": false,
+  "dimension_mismatch_rejected": true,
+  "error_handling_verification": {
+    "invalid_embedding_credentials": {
+      "passed": true,
+      "code": "gemini_invalid_credentials",
+      "status_code": 401,
+      "secret_redacted": true
+    },
+    "invalid_generation_credentials": {
+      "passed": true,
+      "code": "gemini_invalid_credentials",
+      "status_code": 401,
+      "secret_redacted": true
+    },
+    "unavailable_generation_model": {
+      "passed": true,
+      "code": "gemini_model_unavailable",
+      "status_code": 502,
+      "retryable": false
+    }
+  },
+  "embedding_benchmark_live": {
+    "repository": "pallets/itsdangerous",
+    "files": 49,
+    "total_chunks": 200,
+    "eligible_chunks": 200,
+    "unique_inputs_pass1": 200,
+    "cache_hits_pass1": 0,
+    "cache_hit_rate_pass1": 0.0,
+    "provider_requests_pass1": 7,
+    "total_tokens_pass1": 42093,
+    "estimated_cost_usd_pass1": 0.006314,
+    "pass1_elapsed_ms": 140457.47,
+    "pass1_throughput_chunks_per_sec": 1.42,
+    "cache_hits_pass2_warm": 200,
+    "cache_hit_rate_pass2_warm": 1.0,
+    "provider_requests_pass2_warm": 0,
+    "pass2_elapsed_ms": 427.51,
+    "time_saved_on_repeat_ms": 140029.96,
+    "embedding_rows": 200
+  },
+  "retrieval_live_10q": {
+    "lexical": {
+      "mode": "lexical",
+      "vector_search_mode": "hnsw",
+      "total_queries": 10,
+      "answerable_queries": 10,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_10": 0.9933,
+      "category_recall_at_10": {
+        "behavioral_explanation": 1.0,
+        "configuration_validation": 1.0,
+        "cross_file_relationship": 1.0,
+        "error_handling": 1.0,
+        "implementation_location": 1.0,
+        "symbol_lookup": 1.0
+      },
+      "latency": {
+        "query_embedding": {
+          "mean_ms": 0.0,
+          "median_ms": 0.0,
+          "p95_ms": 0.0,
+          "stdev_ms": 0.0
+        },
+        "dense_db": {
+          "mean_ms": 0.0,
+          "median_ms": 0.0,
+          "p95_ms": 0.0,
+          "stdev_ms": 0.0
+        },
+        "lexical_db": {
+          "mean_ms": 29.744,
+          "median_ms": 30.745,
+          "p95_ms": 33.554,
+          "stdev_ms": 3.744
+        },
+        "total_retrieval": {
+          "mean_ms": 29.824,
+          "median_ms": 30.84,
+          "p95_ms": 33.624,
+          "stdev_ms": 3.743
+        }
+      },
+      "failed_queries_count": 0,
+      "failed_queries": []
+    },
+    "dense": {
+      "mode": "dense",
+      "vector_search_mode": "hnsw",
+      "total_queries": 10,
+      "answerable_queries": 10,
+      "recall_at_5": 0.95,
+      "recall_at_10": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_10": 0.9924,
+      "category_recall_at_10": {
+        "behavioral_explanation": 1.0,
+        "configuration_validation": 1.0,
+        "cross_file_relationship": 1.0,
+        "error_handling": 1.0,
+        "implementation_location": 1.0,
+        "symbol_lookup": 1.0
+      },
+      "latency": {
+        "query_embedding": {
+          "mean_ms": 538.068,
+          "median_ms": 442.39,
+          "p95_ms": 885.092,
+          "stdev_ms": 221.976
+        },
+        "dense_db": {
+          "mean_ms": 54.014,
+          "median_ms": 52.995,
+          "p95_ms": 59.133,
+          "stdev_ms": 2.96
+        },
+        "lexical_db": {
+          "mean_ms": 0.0,
+          "median_ms": 0.0,
+          "p95_ms": 0.0,
+          "stdev_ms": 0.0
+        },
+        "total_retrieval": {
+          "mean_ms": 592.185,
+          "median_ms": 497.215,
+          "p95_ms": 937.31,
+          "stdev_ms": 221.439
+        }
+      },
+      "failed_queries_count": 0,
+      "failed_queries": []
+    },
+    "dense_exact": {
+      "mode": "dense",
+      "vector_search_mode": "exact",
+      "total_queries": 10,
+      "answerable_queries": 10,
+      "recall_at_5": 0.95,
+      "recall_at_10": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_10": 0.9924,
+      "category_recall_at_10": {
+        "behavioral_explanation": 1.0,
+        "configuration_validation": 1.0,
+        "cross_file_relationship": 1.0,
+        "error_handling": 1.0,
+        "implementation_location": 1.0,
+        "symbol_lookup": 1.0
+      },
+      "latency": {
+        "query_embedding": {
+          "mean_ms": 591.798,
+          "median_ms": 473.545,
+          "p95_ms": 1054.027,
+          "stdev_ms": 245.363
+        },
+        "dense_db": {
+          "mean_ms": 127.52,
+          "median_ms": 125.885,
+          "p95_ms": 139.307,
+          "stdev_ms": 7.528
+        },
+        "lexical_db": {
+          "mean_ms": 0.0,
+          "median_ms": 0.0,
+          "p95_ms": 0.0,
+          "stdev_ms": 0.0
+        },
+        "total_retrieval": {
+          "mean_ms": 719.412,
+          "median_ms": 598.665,
+          "p95_ms": 1180.031,
+          "stdev_ms": 244.492
+        }
+      },
+      "failed_queries_count": 0,
+      "failed_queries": []
+    },
+    "hybrid": {
+      "mode": "hybrid",
+      "vector_search_mode": "hnsw",
+      "total_queries": 10,
+      "answerable_queries": 10,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_10": 0.9933,
+      "category_recall_at_10": {
+        "behavioral_explanation": 1.0,
+        "configuration_validation": 1.0,
+        "cross_file_relationship": 1.0,
+        "error_handling": 1.0,
+        "implementation_location": 1.0,
+        "symbol_lookup": 1.0
+      },
+      "latency": {
+        "query_embedding": {
+          "mean_ms": 600.857,
+          "median_ms": 466.895,
+          "p95_ms": 1170.209,
+          "stdev_ms": 329.181
+        },
+        "dense_db": {
+          "mean_ms": 54.655,
+          "median_ms": 54.9,
+          "p95_ms": 55.676,
+          "stdev_ms": 0.907
+        },
+        "lexical_db": {
+          "mean_ms": 34.421,
+          "median_ms": 36.295,
+          "p95_ms": 38.364,
+          "stdev_ms": 4.49
+        },
+        "total_retrieval": {
+          "mean_ms": 690.56,
+          "median_ms": 560.375,
+          "p95_ms": 1260.23,
+          "stdev_ms": 328.709
+        }
+      },
+      "failed_queries_count": 0,
+      "failed_queries": []
+    }
+  },
+  "hnsw_vs_exact_top10_overlap": 1.0,
+  "rag_live_summary": {
+    "total_queries": 20,
+    "completed_queries": 20,
+    "provider_errors": 0,
+    "total_generation_tokens": 39329,
+    "structural_citation_validity_rate": 1.0,
+    "citation_precision_vs_ground_truth": 0.8167,
+    "citation_recall_vs_ground_truth": 1.0,
+    "answerability_balanced_20q": {
+      "answerable_accuracy": 1.0,
+      "abstention_recall": 1.0,
+      "abstention_precision": 1.0,
+      "balanced_accuracy": 1.0,
+      "confusion_matrix": {
+        "tp": 10,
+        "fn": 0,
+        "fp": 0,
+        "tn": 10
+      }
+    },
+    "latency": {
+      "generation": {
+        "mean_ms": 4731.478,
+        "median_ms": 1325.27,
+        "p95_ms": 20120.794,
+        "stdev_ms": 10228.611
+      },
+      "end_to_end": {
+        "mean_ms": 5448.8,
+        "median_ms": 2010.81,
+        "p95_ms": 20661.497,
+        "stdev_ms": 10280.041
+      }
+    }
+  },
+  "sse_stream_verification": [
+    {
+      "id": "live-its-01",
+      "events_count": 7,
+      "starts_with_retrieval": true,
+      "ends_with_citations_done": true,
+      "grounding_status": "verified",
+      "insufficient_evidence": false
+    },
+    {
+      "id": "live-its-03",
+      "events_count": 20,
+      "starts_with_retrieval": true,
+      "ends_with_citations_done": true,
+      "grounding_status": "verified",
+      "insufficient_evidence": false
+    },
+    {
+      "id": "live-its-u01",
+      "events_count": 4,
+      "starts_with_retrieval": true,
+      "ends_with_citations_done": true,
+      "grounding_status": "insufficient_evidence",
+      "insufficient_evidence": true
+    },
+    {
+      "id": "live-its-u03",
+      "events_count": 4,
+      "starts_with_retrieval": true,
+      "ends_with_citations_done": true,
+      "grounding_status": "insufficient_evidence",
+      "insufficient_evidence": true
+    }
+  ],
+  "samples": [
+    {
+      "id": "live-its-01",
+      "category": "symbol_lookup",
+      "should_abstain": false,
+      "question": "Where is Signer.derive_key defined and what key_derivation modes does it support?",
+      "insufficient_evidence": false,
+      "grounding_status": "verified",
+      "repair_applied": false,
+      "answer": "`Signer.derive_key` is defined in `src/itsdangerous/signer.py` [E1].\n\nIt supports the following `key_derivation` modes [E1, E3]:\n- `\"concat\"` [E1, E3]\n- `\"django-concat\"` [E1, E3]\n- `\"hmac\"` [E1, E3]\n- `\"none\"` [E1]",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 182,
+          "end_line": 213,
+          "qualified_name": "Signer.derive_key",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L182-L213"
+        },
+        {
+          "evidence_id": "E3",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 111,
+          "end_line": 129,
+          "qualified_name": "Signer",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L111-L129"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 182,
+          "end_line": 213,
+          "relevance": 2
+        }
+      ],
+      "usage": {
+        "input_tokens": 3553,
+        "output_tokens": 92,
+        "total_tokens": 3645,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 18902.62,
+        "total": 19436.7
+      }
+    },
+    {
+      "id": "live-its-02",
+      "category": "implementation_location",
+      "should_abstain": false,
+      "question": "Where does URLSafeSerializerMixin implement payload compression and base64 encoding?",
+      "insufficient_evidence": false,
+      "grounding_status": "repaired_verified",
+      "repair_applied": true,
+      "answer": "`URLSafeSerializerMixin` implements payload compression and base64 encoding within its `dump_payload` and `load_payload` methods [E1]. Specifically:\n\n* **Dumping and compressing payloads (`dump_payload`)**:\n  - It obtains the JSON payload from the superclass and compresses it using `zlib.compress(json)` [E1].\n  - If the length of the compressed data is less than `len(json) - 1`, it adopts the compressed data and marks `is_compressed = True` [E1].\n  - It encodes the resulting bytes using `base64_encode(json)` and prepends a `.` if `is_compressed` is true [E1].\n\n* **Loading and decompressing payloads (`load_payload`)**:\n  - It checks if the payload starts with `b\".\"`; if so, it strips the leading period and sets `decompress = True` [E1].\n  - It base64-decodes the payload using `base64_decode(payload)` [E1].\n  - If `decompress` is set, it decompresses the data using `zlib.decompress(json)` before passing it to the superclass [E1].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/url_safe.py",
+          "start_line": 15,
+          "end_line": 69,
+          "qualified_name": "URLSafeSerializerMixin",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/url_safe.py#L15-L69"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/url_safe.py",
+          "start_line": 23,
+          "end_line": 70,
+          "relevance": 2
+        }
+      ],
+      "usage": {
+        "input_tokens": 5419,
+        "output_tokens": 528,
+        "total_tokens": 5947,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 9858.86,
+        "total": 10533.72
+      }
+    },
+    {
+      "id": "live-its-03",
+      "category": "behavioral_explanation",
+      "should_abstain": false,
+      "question": "How does Signer.verify_signature check rotated keys in secret_keys?",
+      "insufficient_evidence": false,
+      "grounding_status": "verified",
+      "repair_applied": false,
+      "answer": "`Signer.verify_signature` checks rotated keys in `secret_keys` by iterating through them in reverse order (from newest to oldest, using `reversed(self.secret_keys)`) [E1, E5]. For each secret key, it derives the key and checks if the algorithm's signature verification succeeds, returning `True` immediately if a match is found [E1]. If no key validates the signature successfully, it returns `False` [E1].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 227,
+          "end_line": 242,
+          "qualified_name": "Signer.verify_signature",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L227-L242"
+        },
+        {
+          "evidence_id": "E5",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 129,
+          "end_line": 173,
+          "qualified_name": "Signer.__init__",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L129-L173"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 227,
+          "end_line": 242,
+          "relevance": 2
+        }
+      ],
+      "usage": {
+        "input_tokens": 3244,
+        "output_tokens": 99,
+        "total_tokens": 3343,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 9186.83,
+        "total": 11567.14
+      }
+    },
+    {
+      "id": "live-its-04",
+      "category": "error_handling",
+      "should_abstain": false,
+      "question": "When does Signer.unsign raise BadSignature in src/itsdangerous/signer.py?",
+      "insufficient_evidence": false,
+      "grounding_status": "verified",
+      "repair_applied": false,
+      "answer": "Based on `src/itsdangerous/signer.py`, `Signer.unsign` raises `BadSignature` in the following scenarios:\n\n* When the separator (`self.sep`) is not found in the signed value, raising a `BadSignature` with the message `\"No <sep> found in value\"` [E1].\n* When the signature does not match or verification fails (`self.verify_signature(value, sig)` returns `False`), raising a `BadSignature` with the message `\"Signature <sig> does not match\"` along with the payload [E1].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 244,
+          "end_line": 256,
+          "qualified_name": "Signer.unsign",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L244-L256"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 244,
+          "end_line": 256,
+          "relevance": 2
+        }
+      ],
+      "usage": {
+        "input_tokens": 3193,
+        "output_tokens": 121,
+        "total_tokens": 3314,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 1420.91,
+        "total": 2083.46
+      }
+    },
+    {
+      "id": "live-its-05",
+      "category": "behavioral_explanation",
+      "should_abstain": false,
+      "question": "How does URLSafeSerializerMixin.load_payload handle a leading dot before base64 decoding?",
+      "insufficient_evidence": false,
+      "grounding_status": "verified",
+      "repair_applied": false,
+      "answer": "When `URLSafeSerializerMixin.load_payload` encounters a payload that starts with a leading dot (`b\".\"`), it handles it by:\n\n* Removing the leading dot from the payload (`payload = payload[1:]`) [E1].\n* Setting a flag (`decompress = True`) to indicate that the payload should be zlib decompressed after it is base64 decoded [E1].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/url_safe.py",
+          "start_line": 15,
+          "end_line": 69,
+          "qualified_name": "URLSafeSerializerMixin",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/url_safe.py#L15-L69"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/url_safe.py",
+          "start_line": 23,
+          "end_line": 53,
+          "relevance": 2
+        }
+      ],
+      "usage": {
+        "input_tokens": 3494,
+        "output_tokens": 83,
+        "total_tokens": 3577,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 1662.09,
+        "total": 2342.2
+      }
+    },
+    {
+      "id": "live-its-06",
+      "category": "error_handling",
+      "should_abstain": false,
+      "question": "What exception attributes does BadTimeSignature record in src/itsdangerous/exc.py?",
+      "insufficient_evidence": false,
+      "grounding_status": "verified",
+      "repair_applied": false,
+      "answer": "`BadTimeSignature` records the following attributes in `src/itsdangerous/exc.py`:\n\n* `payload`: Inherited from `BadSignature`, this stores the payload that failed the signature test [E1, E6].\n* `date_signed`: A timezone-aware `datetime` object (or `None`) representing when the signature was created, exposed if the signature expired [E1].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/exc.py",
+          "start_line": 36,
+          "end_line": 57,
+          "qualified_name": "BadTimeSignature",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/exc.py#L36-L57"
+        },
+        {
+          "evidence_id": "E6",
+          "file_path": "src/itsdangerous/exc.py",
+          "start_line": 22,
+          "end_line": 33,
+          "qualified_name": "BadSignature",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/exc.py#L22-L33"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/exc.py",
+          "start_line": 36,
+          "end_line": 57,
+          "relevance": 2
+        }
+      ],
+      "usage": {
+        "input_tokens": 2417,
+        "output_tokens": 84,
+        "total_tokens": 2501,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 43266.09,
+        "total": 43932.63
+      }
+    },
+    {
+      "id": "live-its-07",
+      "category": "configuration_validation",
+      "should_abstain": false,
+      "question": "How does TimestampSigner.validate verify a signed value with max_age?",
+      "insufficient_evidence": false,
+      "grounding_status": "verified",
+      "repair_applied": false,
+      "answer": "`TimestampSigner.validate` verifies a signed value by calling its `unsign` method with the provided `max_age` and returning `True` if the signature exists and is valid [E1]. If `unsign` raises a `BadSignature` (or `SignatureExpired`) exception, `validate` catches it and returns `False` [E1].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/timed.py",
+          "start_line": 160,
+          "end_line": 167,
+          "qualified_name": "TimestampSigner.validate",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/timed.py#L160-L167"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/timed.py",
+          "start_line": 160,
+          "end_line": 167,
+          "relevance": 2
+        }
+      ],
+      "usage": {
+        "input_tokens": 2574,
+        "output_tokens": 76,
+        "total_tokens": 2650,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 1264.97,
+        "total": 1938.16
+      }
+    },
+    {
+      "id": "live-its-08",
+      "category": "symbol_lookup",
+      "should_abstain": false,
+      "question": "Where are want_bytes and base64_encode implemented in encoding.py?",
+      "insufficient_evidence": false,
+      "grounding_status": "verified",
+      "repair_applied": false,
+      "answer": "In `src/itsdangerous/encoding.py`:\n\n* `want_bytes` is implemented on lines 11 to 17 [E2].\n* `base64_encode` is implemented on lines 20 to 25 [E1].",
+      "citations": [
+        {
+          "evidence_id": "E2",
+          "file_path": "src/itsdangerous/encoding.py",
+          "start_line": 11,
+          "end_line": 17,
+          "qualified_name": "want_bytes",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/encoding.py#L11-L17"
+        },
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/encoding.py",
+          "start_line": 20,
+          "end_line": 25,
+          "qualified_name": "base64_encode",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/encoding.py#L20-L25"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/encoding.py",
+          "start_line": 11,
+          "end_line": 25,
+          "relevance": 2
+        }
+      ],
+      "usage": {
+        "input_tokens": 2142,
+        "output_tokens": 57,
+        "total_tokens": 2199,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 2634.34,
+        "total": 3237.26
+      }
+    },
+    {
+      "id": "live-its-09",
+      "category": "cross_file_relationship",
+      "should_abstain": false,
+      "question": "How does URLSafeTimedSerializer combine URLSafeSerializerMixin and TimedSerializer?",
+      "insufficient_evidence": false,
+      "grounding_status": "verified",
+      "repair_applied": false,
+      "answer": "`URLSafeTimedSerializer` inherits from both `URLSafeSerializerMixin` and `TimedSerializer[str]` [E1]. This combines the functionality of URL-safe base64 encoding and zlib compression (provided by `URLSafeSerializerMixin`) with timestamp-based signing and expiration handling (provided by `TimedSerializer`, which uses `TimestampSigner`) [E1, E2, E5].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/url_safe.py",
+          "start_line": 79,
+          "end_line": 83,
+          "qualified_name": "URLSafeTimedSerializer",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/url_safe.py#L79-L83"
+        },
+        {
+          "evidence_id": "E2",
+          "file_path": "src/itsdangerous/url_safe.py",
+          "start_line": 15,
+          "end_line": 69,
+          "qualified_name": "URLSafeSerializerMixin",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/url_safe.py#L15-L69"
+        },
+        {
+          "evidence_id": "E5",
+          "file_path": "src/itsdangerous/timed.py",
+          "start_line": 170,
+          "end_line": 177,
+          "qualified_name": "TimedSerializer",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/timed.py#L170-L177"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/url_safe.py",
+          "start_line": 79,
+          "end_line": 83,
+          "relevance": 2
+        },
+        {
+          "file_path": "src/itsdangerous/timed.py",
+          "start_line": 170,
+          "end_line": 228,
+          "relevance": 1
+        }
+      ],
+      "usage": {
+        "input_tokens": 2650,
+        "output_tokens": 83,
+        "total_tokens": 2733,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 1504.4,
+        "total": 2245.48
+      }
+    },
+    {
+      "id": "live-its-10",
+      "category": "implementation_location",
+      "should_abstain": false,
+      "question": "Where is SignatureExpired defined in exc.py and what class does it subclass?",
+      "insufficient_evidence": false,
+      "grounding_status": "verified",
+      "repair_applied": false,
+      "answer": "* **Definition location in `exc.py`:** `SignatureExpired` is defined starting at line 60 in `src/itsdangerous/exc.py` [E1].\n* **Parent class:** It is a subclass of `BadTimeSignature` [E1].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/exc.py",
+          "start_line": 60,
+          "end_line": 63,
+          "qualified_name": "SignatureExpired",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/exc.py#L60-L63"
+        }
+      ],
+      "ground_truth_spans": [
+        {
+          "file_path": "src/itsdangerous/exc.py",
+          "start_line": 60,
+          "end_line": 63,
+          "relevance": 2
+        }
+      ],
+      "usage": {
+        "input_tokens": 2373,
+        "output_tokens": 58,
+        "total_tokens": 2431,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 1385.57,
+        "total": 2087.53
+      }
+    },
+    {
+      "id": "live-its-u01",
+      "category": "unrelated_topic",
+      "should_abstain": true,
+      "question": "How does this repository configure PostgreSQL pgvector HNSW cosine indexes?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: The queried symbol(s) (PostgreSQL) do not appear in the retrieved source excerpts for pallets/itsdangerous.",
+      "citations": [],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "reported_by_provider": false
+      },
+      "latency_ms": {
+        "generation": 0.0,
+        "total": 582.05
+      }
+    },
+    {
+      "id": "live-its-u02",
+      "category": "unrelated_topic",
+      "should_abstain": true,
+      "question": "How does this codebase schedule Celery beat periodic tasks on Kubernetes?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: Retrieved repository excerpts lack evidence for key concepts in the question (celery, beat, periodic, tasks, kubernetes).",
+      "citations": [],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "reported_by_provider": false
+      },
+      "latency_ms": {
+        "generation": 0.0,
+        "total": 531.98
+      }
+    },
+    {
+      "id": "live-its-u03",
+      "category": "nonexistent_symbol",
+      "should_abstain": true,
+      "question": "How does Signer.rotateEd25519HardwareKey persist hardware KMS HSM keys?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: The queried symbol(s) (Signer.rotateEd25519HardwareKey) do not appear in the retrieved source excerpts for pallets/itsdangerous.",
+      "citations": [],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "reported_by_provider": false
+      },
+      "latency_ms": {
+        "generation": 0.0,
+        "total": 602.31
+      }
+    },
+    {
+      "id": "live-its-u04",
+      "category": "nonexistent_symbol",
+      "should_abstain": true,
+      "question": "What parameters does URLSafeSerializer.verifyJwtJwksEndpoint accept?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: The queried symbol(s) (URLSafeSerializer.verifyJwtJwksEndpoint) do not appear in the retrieved source excerpts for pallets/itsdangerous.",
+      "citations": [],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "reported_by_provider": false
+      },
+      "latency_ms": {
+        "generation": 0.0,
+        "total": 546.63
+      }
+    },
+    {
+      "id": "live-its-u05",
+      "category": "unsupported_claim",
+      "should_abstain": true,
+      "question": "How does itsdangerous publish signed events into Apache Kafka partitions?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: Retrieved repository excerpts lack evidence for key concepts in the question (publish, events, apache, kafka, partitions).",
+      "citations": [],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "reported_by_provider": false
+      },
+      "latency_ms": {
+        "generation": 0.0,
+        "total": 622.95
+      }
+    },
+    {
+      "id": "live-its-u06",
+      "category": "unsupported_claim",
+      "should_abstain": true,
+      "question": "How does TimedSerializer distribute revocation lists across a Redis cluster?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: Retrieved repository excerpts lack evidence for key concepts in the question (distribute, revocation, lists, across, redis).",
+      "citations": [],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "reported_by_provider": false
+      },
+      "latency_ms": {
+        "generation": 0.0,
+        "total": 633.5
+      }
+    },
+    {
+      "id": "live-its-u07",
+      "category": "ambiguous_question",
+      "should_abstain": true,
+      "question": "How does it work?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: The question does not reference any specific symbol, file path, or technical concept present in the retrieved repository excerpts.",
+      "citations": [],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "reported_by_provider": false
+      },
+      "latency_ms": {
+        "generation": 0.0,
+        "total": 631.6
+      }
+    },
+    {
+      "id": "live-its-u08",
+      "category": "ambiguous_question",
+      "should_abstain": true,
+      "question": "What happens when it fails?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: The question does not reference any specific symbol, file path, or technical concept present in the retrieved repository excerpts.",
+      "citations": [],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "reported_by_provider": false
+      },
+      "latency_ms": {
+        "generation": 0.0,
+        "total": 532.79
+      }
+    },
+    {
+      "id": "live-its-u09",
+      "category": "misleading_premise",
+      "should_abstain": true,
+      "question": "Why does src/itsdangerous/signer.py use AES-256-GCM symmetric encryption inside derive_key()?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: The evidence in `src/itsdangerous/signer.py` does not contain any reference to AES-256-GCM symmetric encryption inside `derive_key()` or anywhere else [E1, E2, E3, E4, E5, E6, E7, E8].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 76,
+          "end_line": 110,
+          "qualified_name": "Signer",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L76-L110"
+        },
+        {
+          "evidence_id": "E2",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 182,
+          "end_line": 213,
+          "qualified_name": "Signer.derive_key",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L182-L213"
+        },
+        {
+          "evidence_id": "E3",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 215,
+          "end_line": 220,
+          "qualified_name": "Signer.get_signature",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L215-L220"
+        },
+        {
+          "evidence_id": "E4",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 175,
+          "end_line": 180,
+          "qualified_name": "Signer.secret_key",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L175-L180"
+        },
+        {
+          "evidence_id": "E5",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 111,
+          "end_line": 129,
+          "qualified_name": "Signer",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L111-L129"
+        },
+        {
+          "evidence_id": "E6",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 48,
+          "end_line": 64,
+          "qualified_name": "HMACAlgorithm",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L48-L64"
+        },
+        {
+          "evidence_id": "E7",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 129,
+          "end_line": 173,
+          "qualified_name": "Signer.__init__",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L129-L173"
+        },
+        {
+          "evidence_id": "E8",
+          "file_path": "src/itsdangerous/signer.py",
+          "start_line": 15,
+          "end_line": 28,
+          "qualified_name": "SigningAlgorithm",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/signer.py#L15-L28"
+        }
+      ],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 3361,
+        "output_tokens": 71,
+        "total_tokens": 3432,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 2465.6,
+        "total": 3118.65
+      }
+    },
+    {
+      "id": "live-its-u10",
+      "category": "misleading_premise",
+      "should_abstain": true,
+      "question": "Why does src/itsdangerous/url_safe.py serialize payloads into Protocol Buffers binary wire format?",
+      "insufficient_evidence": true,
+      "grounding_status": "insufficient_evidence",
+      "repair_applied": false,
+      "answer": "INSUFFICIENT_EVIDENCE: The evidence shows that `URLSafeSerializerMixin` uses `_CompactJSON` as its default serializer and `zlib` compression/base64 encoding, not Protocol Buffers [E1, E4].",
+      "citations": [
+        {
+          "evidence_id": "E1",
+          "file_path": "src/itsdangerous/url_safe.py",
+          "start_line": 15,
+          "end_line": 69,
+          "qualified_name": "URLSafeSerializerMixin",
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/url_safe.py#L15-L69"
+        },
+        {
+          "evidence_id": "E4",
+          "file_path": "src/itsdangerous/url_safe.py",
+          "start_line": 1,
+          "end_line": 14,
+          "qualified_name": null,
+          "github_url": "https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/url_safe.py#L1-L14"
+        }
+      ],
+      "ground_truth_spans": [],
+      "usage": {
+        "input_tokens": 3506,
+        "output_tokens": 51,
+        "total_tokens": 3557,
+        "reported_by_provider": true
+      },
+      "latency_ms": {
+        "generation": 1077.28,
+        "total": 1769.26
+      }
+    }
+  ]
+}

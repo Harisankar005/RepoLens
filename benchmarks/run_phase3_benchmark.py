@@ -669,16 +669,20 @@ async def _evaluate_rag(
             stream_ok += 1
 
     n_total = len(questions)
+    n_pos = abstention_tp + abstention_fn  # genuinely unanswerable
+    n_neg = abstention_tn + abstention_fp  # genuinely answerable
     abstention_acc = (abstention_tp + abstention_tn) / n_total if n_total else 0.0
+    answerable_acc = (abstention_tn / n_neg) if n_neg else 0.0
     abstention_prec = (
         abstention_tp / (abstention_tp + abstention_fp)
         if (abstention_tp + abstention_fp)
         else 0.0
     )
-    abstention_rec = (
-        abstention_tp / (abstention_tp + abstention_fn)
-        if (abstention_tp + abstention_fn)
-        else 0.0
+    abstention_rec = (abstention_tp / n_pos) if n_pos else 0.0
+    balanced_acc = (
+        0.5 * (answerable_acc + abstention_rec)
+        if (n_pos and n_neg)
+        else (answerable_acc if n_neg else abstention_rec)
     )
     return {
         "evaluated_queries": n_total,
@@ -698,8 +702,16 @@ async def _evaluate_rag(
         ),
         "abstention": {
             "accuracy": round(abstention_acc, 4),
+            "answerable_accuracy": round(answerable_acc, 4),
             "precision": round(abstention_prec, 4),
             "recall": round(abstention_rec, 4),
+            "balanced_accuracy": round(balanced_acc, 4),
+            "confusion_matrix": {
+                "tp_unanswerable_abstained": abstention_tp,
+                "fn_unanswerable_answered": abstention_fn,
+                "fp_answerable_abstained": abstention_fp,
+                "tn_answerable_answered": abstention_tn,
+            },
             "tp": abstention_tp,
             "fp": abstention_fp,
             "fn": abstention_fn,
@@ -712,6 +724,62 @@ async def _evaluate_rag(
             "end_to_end": summarize_latencies(e2e_latencies),
         },
     }
+
+
+async def _evaluate_balanced_answerability(
+    rag_service: RagService,
+    *,
+    questions: list[dict[str, Any]],
+    repos_by_name: dict[str, IndexedBenchmarkRepo],
+) -> dict[str, Any]:
+    summary = await _evaluate_rag(
+        rag_service,
+        questions=questions,
+        repos_by_name=repos_by_name,
+    )
+    per_class: dict[str, dict[str, int]] = {}
+    details: list[dict[str, Any]] = []
+    for q in questions:
+        repo = repos_by_name[q["repository"]]
+        res = await rag_service.ask(
+            repository_id=repo.repository_id,
+            owner=repo.owner,
+            name=repo.repo_name,
+            canonical_url=repo.canonical_url,
+            snapshot_id=repo.snapshot_id,
+            commit_sha=repo.commit_sha,
+            question=q["question"],
+            mode="hybrid",
+        )
+        cls = str(q.get("answerability_class", "unknown"))
+        bucket = per_class.setdefault(cls, {"total": 0, "correct": 0})
+        bucket["total"] += 1
+        want_abstain = bool(q.get("should_abstain", False))
+        correct = bool(res.insufficient_evidence) == want_abstain
+        if correct:
+            bucket["correct"] += 1
+        details.append(
+            {
+                "id": q["id"],
+                "repository": q["repository"],
+                "answerability_class": cls,
+                "should_abstain": want_abstain,
+                "abstained": res.insufficient_evidence,
+                "correct": correct,
+                "grounding_status": res.grounding_status,
+                "citations_count": len(res.citations),
+            }
+        )
+    summary["per_class_accuracy"] = {
+        k: {
+            "total": v["total"],
+            "correct": v["correct"],
+            "accuracy": round(v["correct"] / v["total"], 4) if v["total"] else 0.0,
+        }
+        for k, v in sorted(per_class.items())
+    }
+    summary["details"] = details
+    return summary
 
 
 async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
@@ -857,6 +925,15 @@ async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
             questions=[q for q in all_questions if q.get("should_abstain", False)],
             repos_by_name=repos_by_name,
         )
+        ans_path = pathlib.Path(args.answerability_dataset)
+        rag_answerability_balanced: dict[str, Any] | None = None
+        if ans_path.exists():
+            ans_dataset = json.loads(ans_path.read_text(encoding="utf-8"))
+            rag_answerability_balanced = await _evaluate_balanced_answerability(
+                rag_service,
+                questions=ans_dataset["questions"],
+                repos_by_name=repos_by_name,
+            )
 
         total_eligible = sum(r["eligible_chunks"] for r in embedding_results)
         total_unique = sum(r["unique_inputs_pass1"] for r in embedding_results)
@@ -924,6 +1001,7 @@ async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
             "retrieval_dev_hybrid": dev_hybrid,
             "rag_held_out": rag_held_out,
             "rag_all_unanswerable": rag_all_unanswerable,
+            "rag_answerability_balanced": rag_answerability_balanced,
         }
         return report
     finally:
@@ -1012,6 +1090,10 @@ def main() -> None:
         default=str(REPO_ROOT / "benchmarks" / "results" / "phase3_retrieval_benchmark.csv"),
     )
     parser.add_argument(
+        "--answerability-dataset",
+        default=str(REPO_ROOT / "benchmarks" / "answerability_eval.json"),
+    )
+    parser.add_argument(
         "--repos-dir",
         default=None,
         help="Optional directory with pinned clones named <repo> or <owner>__<repo>.",
@@ -1046,6 +1128,16 @@ def main() -> None:
                 },
                 "hnsw_vs_exact_top10_overlap": report["hnsw_vs_exact_top10_overlap"],
                 "rag_held_out": report["rag_held_out"],
+                "rag_answerability_balanced": (
+                    {
+                        "abstention": report["rag_answerability_balanced"]["abstention"],
+                        "per_class_accuracy": report["rag_answerability_balanced"][
+                            "per_class_accuracy"
+                        ],
+                    }
+                    if report.get("rag_answerability_balanced")
+                    else None
+                ),
             },
             indent=2,
         )

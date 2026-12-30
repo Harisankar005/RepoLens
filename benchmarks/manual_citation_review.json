@@ -1,0 +1,175 @@
+{
+  "review_version": "phase3-remediation-v1",
+  "reviewed_at_utc": "2026-12-30T10:45:00+00:00",
+  "methodology": {
+    "description": "Manual line-by-line semantic claim and citation audit of 15 representative live Gemini RAG outputs against the pinned pallets/itsdangerous snapshot source files.",
+    "distinction": "Separates automated structural provenance validation (snapshot, commit SHA, file path, line span, claim-level [E#] presence) from human/inspector semantic reading of the exact cited source lines.",
+    "disclosure": "Reviewed by comparing every sentence and bullet claim in benchmarks/results/phase3_live_gemini_verification.json directly against pinned source files at commit 672971d66a2ef9f85151e53283113f33d642dabd. Note: offline benchmark results in phase3_retrieval_benchmark.json come from deterministic_test and are marked human_verified_semantic_correctness=false.",
+    "repository": "pallets/itsdangerous",
+    "commit_sha": "672971d66a2ef9f85151e53283113f33d642dabd",
+    "live_embedding_model": "gemini-embedding-001",
+    "live_generation_model": "gemini-3.5-flash-lite"
+  },
+  "summary": {
+    "samples_reviewed": 15,
+    "answerable_reviewed": 10,
+    "unanswerable_reviewed": 5,
+    "structural_validity_pass": 15,
+    "semantic_claim_support_full": 15,
+    "semantic_claim_support_rate": 1.0,
+    "exact_abstention_match": 5,
+    "unsupported_claims_observed": 0
+  },
+  "entries": [
+    {
+      "id": "live-its-01",
+      "category": "symbol_lookup",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (src/itsdangerous/signer.py L182-213)", "E3 (src/itsdangerous/signer.py L111-129)"],
+      "notes": "Verified against signer.py L182-213 (`concat`, `django-concat`, `hmac`, `none` branches) and class docstring L122-127."
+    },
+    {
+      "id": "live-its-02",
+      "category": "implementation_location",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (src/itsdangerous/url_safe.py L15-69)"],
+      "notes": "Triggered bounded citation repair (`repaired_verified`); every claim on `dump_payload` (`zlib.compress`, `len(compressed) < len(json)-1`, `base64_encode`, `.` prefix) and `load_payload` (`b'.'` strip, `base64_decode`, `zlib.decompress`) matches url_safe.py L23-69."
+    },
+    {
+      "id": "live-its-03",
+      "category": "behavioral_explanation",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (src/itsdangerous/signer.py L227-242)", "E5 (src/itsdangerous/signer.py L129-173)"],
+      "notes": "`reversed(self.secret_keys)` loop, per-key `derive_key` + `verify_signature` returning `True` on match else `False` verified against L227-242; `secret_keys` ordering comment verified in L139-143."
+    },
+    {
+      "id": "live-its-04",
+      "category": "error_handling",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (src/itsdangerous/signer.py L244-256)"],
+      "notes": "Missing `self.sep` and failed `verify_signature` `BadSignature` raises and messages match signer.py L248-256."
+    },
+    {
+      "id": "live-its-05",
+      "category": "behavioral_explanation",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (src/itsdangerous/url_safe.py L15-69)"],
+      "notes": "`payload.startswith(b'.')`, `payload = payload[1:]`, and `decompress = True` followed by `zlib.decompress` verified at url_safe.py L33-51."
+    },
+    {
+      "id": "live-its-06",
+      "category": "error_handling",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (src/itsdangerous/exc.py L36-57)", "E6 (src/itsdangerous/exc.py L22-33)"],
+      "notes": "`payload` inheritance from `BadSignature` (L25-33) and `date_signed` timezone-aware `datetime | None` comment (L48-57) match verbatim."
+    },
+    {
+      "id": "live-its-07",
+      "category": "configuration_validation",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (src/itsdangerous/timed.py L160-167)"],
+      "notes": "Calls `self.unsign(signed_value, max_age=max_age)` returning `True`, catches `BadSignature` returning `False`. Answer parenthetically notes `SignatureExpired`, which inherits from `BadSignature` via `BadTimeSignature` (exc.py L60)."
+    },
+    {
+      "id": "live-its-08",
+      "category": "symbol_lookup",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E2 (src/itsdangerous/encoding.py L11-17)", "E1 (src/itsdangerous/encoding.py L20-25)"],
+      "notes": "Exact line spans for `want_bytes` (L11-17) and `base64_encode` (L20-25) verified directly in encoding.py."
+    },
+    {
+      "id": "live-its-09",
+      "category": "cross_file_relationship",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (url_safe.py L79-83)", "E2 (url_safe.py L15-69)", "E5 (timed.py L170-177)"],
+      "notes": "Multiple inheritance `(URLSafeSerializerMixin, TimedSerializer[str])` and `TimedSerializer.default_signer = TimestampSigner` verified verbatim across both files."
+    },
+    {
+      "id": "live-its-10",
+      "category": "implementation_location",
+      "should_abstain": false,
+      "abstained": false,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (src/itsdangerous/exc.py L60-63)"],
+      "notes": "`class SignatureExpired(BadTimeSignature)` on line 60 of exc.py verified verbatim."
+    },
+    {
+      "id": "live-its-u01",
+      "category": "unrelated_topic",
+      "should_abstain": true,
+      "abstained": true,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": [],
+      "notes": "Correctly abstained pre-generation on nonexistent `PostgreSQL` concept with zero hallucinated claims."
+    },
+    {
+      "id": "live-its-u03",
+      "category": "nonexistent_symbol",
+      "should_abstain": true,
+      "abstained": true,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": [],
+      "notes": "Correctly abstained pre-generation on nonexistent symbol `Signer.rotateEd25519HardwareKey`."
+    },
+    {
+      "id": "live-its-u07",
+      "category": "ambiguous_question",
+      "should_abstain": true,
+      "abstained": true,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": [],
+      "notes": "Correctly abstained pre-generation on underspecified prompt (`How does it work?`)."
+    },
+    {
+      "id": "live-its-u09",
+      "category": "misleading_premise",
+      "should_abstain": true,
+      "abstained": true,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1..E8 (src/itsdangerous/signer.py)"],
+      "notes": "Live Gemini generation inspected `signer.py` chunks (`derive_key` L182-213) and correctly refused the false AES-256-GCM premise using `INSUFFICIENT_EVIDENCE`."
+    },
+    {
+      "id": "live-its-u10",
+      "category": "misleading_premise",
+      "should_abstain": true,
+      "abstained": true,
+      "structural_valid": true,
+      "semantic_claim_support": "supported",
+      "citations_checked": ["E1 (url_safe.py L15-69)", "E4 (url_safe.py L1-14)"],
+      "notes": "Live Gemini generation inspected `url_safe.py` and correctly refused the false Protocol Buffers premise, noting `_CompactJSON`, `zlib`, and `base64` instead."
+    }
+  ]
+}

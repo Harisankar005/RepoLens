@@ -1,6 +1,6 @@
 split,mode,vector_search_mode,answerable_queries,recall_at_5,recall_at_10,mrr,ndcg_at_10,embed_median_ms,dense_db_median_ms,lexical_db_median_ms,total_median_ms,total_p95_ms,failed_queries_count
-held_out,lexical,hnsw,45,0.4667,0.6444,0.3705,0.4256,0.0,0.0,515.3,515.38,2268.486,13
-held_out,dense,hnsw,45,0.5963,0.6407,0.4824,0.5099,0.4,71.465,0.0,71.92,108.599,13
-held_out,dense_exact,exact,45,0.5963,0.6407,0.4824,0.5099,0.385,84.535,0.0,84.995,109.911,13
-held_out,hybrid,hnsw,45,0.5852,0.7407,0.4633,0.5223,0.34,68.525,515.89,582.495,2329.554,8
-dev,hybrid,hnsw,18,0.6944,0.8611,0.6454,0.6533,0.33,67.72,537.36,604.32,2384.35,1
+held_out,lexical,hnsw,45,0.863,0.9074,0.8954,0.8855,0.0,0.0,153.06,153.125,539.869,1
+held_out,dense,hnsw,45,0.5963,0.6407,0.4824,0.5099,0.375,68.18,0.0,68.71,105.273,13
+held_out,dense_exact,exact,45,0.5963,0.6407,0.4824,0.5099,0.36,93.01,0.0,93.435,126.219,13
+held_out,hybrid,hnsw,45,0.7519,0.8852,0.6827,0.7141,0.35,68.615,157.04,223.995,638.388,2
+dev,hybrid,hnsw,18,0.6389,0.8333,0.7068,0.6643,0.34,69.47,159.45,223.77,581.78,2
