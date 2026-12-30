@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from google import genai
+from google.genai import _interactions_errors as interactions_errors
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
@@ -92,6 +93,8 @@ class GeminiGenerationProvider:
         timeout_seconds: float = 60.0,
         max_output_tokens: int = 2048,
         temperature: float = 0.1,
+        max_retries: int = 2,
+        backoff_base_seconds: float = 1.5,
         client_factory: Callable[[str, int], genai.Client] | None = None,
     ) -> None:
         if not api_key.strip():
@@ -105,6 +108,8 @@ class GeminiGenerationProvider:
         self._timeout_seconds = timeout_seconds
         self._max_output_tokens = max_output_tokens
         self._temperature = temperature
+        self._max_retries = max(0, max_retries)
+        self._backoff_base_seconds = max(0.0, backoff_base_seconds)
         timeout_ms = max(1000, int(timeout_seconds * 1000))
         if client_factory is not None:
             self._client = client_factory(api_key, timeout_ms)
@@ -129,22 +134,44 @@ class GeminiGenerationProvider:
         }
 
     def _map_error(self, exc: Exception) -> ProviderError:
-        if isinstance(exc, TimeoutError):
+        if isinstance(exc, (TimeoutError, interactions_errors.APITimeoutError)):
             return ProviderError(
                 f"Gemini generation timed out after {self._timeout_seconds}s.",
                 code="gemini_generation_timeout",
                 status_code=504,
                 retryable=True,
             )
-        if isinstance(exc, genai_errors.APIError):
+        if isinstance(exc, interactions_errors.APIConnectionError):
+            sanitized = sanitize_error_message(str(exc), secrets=(self._api_key,))
+            return ProviderError(
+                f"Gemini generation connection error: {sanitized[:300]}",
+                code="gemini_connection_error",
+                status_code=502,
+                retryable=True,
+            )
+        if isinstance(exc, (genai_errors.APIError, interactions_errors.APIError)):
             code_int = getattr(exc, "code", None)
+            if code_int is None:
+                code_int = getattr(exc, "status_code", None)
+            body = getattr(exc, "body", None)
+            body_text = repr(body) if body is not None else ""
+            raw_msg = f"{exc} {body_text}"
+            upper_raw = raw_msg.upper()
             status_str = str(getattr(exc, "status", "") or "").upper()
             sanitized = sanitize_error_message(str(exc), secrets=(self._api_key,))
             is_auth_err = (
-                code_int in {401, 403}
+                isinstance(
+                    exc,
+                    (
+                        interactions_errors.AuthenticationError,
+                        interactions_errors.PermissionDeniedError,
+                    ),
+                )
+                or code_int in {401, 403}
                 or "UNAUTHENTICATED" in status_str
                 or "PERMISSION_DENIED" in status_str
-                or "API_KEY_INVALID" in str(exc).upper()
+                or "API_KEY_INVALID" in upper_raw
+                or "API KEY NOT VALID" in upper_raw
             )
             if is_auth_err:
                 return ProviderError(
@@ -153,21 +180,36 @@ class GeminiGenerationProvider:
                     status_code=401,
                     retryable=False,
                 )
-            if code_int == 404 or "NOT_FOUND" in status_str:
+            if (
+                isinstance(exc, interactions_errors.NotFoundError)
+                or code_int == 404
+                or "NOT_FOUND" in status_str
+                or "NOT_FOUND" in upper_raw
+            ):
                 return ProviderError(
                     f"Gemini generation model '{self._model_name}' unavailable: {sanitized[:300]}",
                     code="gemini_model_unavailable",
                     status_code=502,
                     retryable=False,
                 )
-            retryable = code_int in {408, 429, 500, 502, 503, 504} or (
-                "RESOURCE_EXHAUSTED" in status_str
+            retryable = (
+                isinstance(
+                    exc,
+                    (
+                        interactions_errors.RateLimitError,
+                        interactions_errors.InternalServerError,
+                    ),
+                )
+                or code_int in {408, 429, 500, 502, 503, 504}
+                or "RESOURCE_EXHAUSTED" in upper_raw
+                or "UNAVAILABLE" in upper_raw
             )
+            is_rate = isinstance(exc, interactions_errors.RateLimitError) or code_int == 429
             return ProviderError(
                 f"Gemini generation API error ({code_int or status_str or 'error'}): "
                 f"{sanitized[:300]}",
-                code="gemini_rate_limited" if code_int == 429 else "gemini_api_error",
-                status_code=429 if code_int == 429 else 502,
+                code="gemini_rate_limited" if is_rate else "gemini_api_error",
+                status_code=429 if is_rate else 502,
                 retryable=retryable,
             )
         sanitized = sanitize_error_message(str(exc), secrets=(self._api_key,))
@@ -184,20 +226,37 @@ class GeminiGenerationProvider:
         system_instruction: str,
         user_prompt: str,
     ) -> GenerationResult:
-        try:
-            interaction = await asyncio.wait_for(
-                self._client.aio.interactions.create(
-                    model=self._model_name,
-                    input=user_prompt,
-                    system_instruction=system_instruction,
-                    generation_config=self._generation_config(),
-                    store=False,
-                    stream=False,
-                ),
-                timeout=self._timeout_seconds,
-            )
-        except Exception as exc:
-            raise self._map_error(exc) from exc
+        attempt_timeout = (
+            min(self._timeout_seconds, 45.0) if self._max_retries > 0 else self._timeout_seconds
+        )
+        last_err: ProviderError | None = None
+        interaction: object | None = None
+        for attempt in range(self._max_retries + 1):
+            req_timeout = attempt_timeout if attempt < self._max_retries else self._timeout_seconds
+            try:
+                interaction = await asyncio.wait_for(
+                    self._client.aio.interactions.create(
+                        model=self._model_name,
+                        input=user_prompt,
+                        system_instruction=system_instruction,
+                        generation_config=self._generation_config(),
+                        store=False,
+                        stream=False,
+                        timeout=req_timeout,
+                    ),
+                    timeout=req_timeout + 5.0,
+                )
+                break
+            except Exception as exc:
+                mapped = self._map_error(exc)
+                last_err = mapped
+                if not mapped.retryable or attempt >= self._max_retries:
+                    raise mapped from exc
+                await asyncio.sleep(self._backoff_base_seconds * (attempt + 1))
+
+        if interaction is None:
+            assert last_err is not None
+            raise last_err
 
         text_parts: list[str] = []
         outputs = getattr(interaction, "outputs", None) or getattr(interaction, "steps", None)
@@ -231,20 +290,27 @@ class GeminiGenerationProvider:
         system_instruction: str,
         user_prompt: str,
     ) -> AsyncIterator[GenerationStreamChunk]:
-        try:
-            stream_obj = await asyncio.wait_for(
-                self._client.aio.interactions.create(
-                    model=self._model_name,
-                    input=user_prompt,
-                    system_instruction=system_instruction,
-                    generation_config=self._generation_config(),
-                    store=False,
-                    stream=True,
-                ),
-                timeout=self._timeout_seconds,
-            )
-        except Exception as exc:
-            raise self._map_error(exc) from exc
+        stream_obj: object | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                stream_obj = await asyncio.wait_for(
+                    self._client.aio.interactions.create(
+                        model=self._model_name,
+                        input=user_prompt,
+                        system_instruction=system_instruction,
+                        generation_config=self._generation_config(),
+                        store=False,
+                        stream=True,
+                        timeout=self._timeout_seconds,
+                    ),
+                    timeout=self._timeout_seconds + 5.0,
+                )
+                break
+            except Exception as exc:
+                mapped = self._map_error(exc)
+                if not mapped.retryable or attempt >= self._max_retries:
+                    raise mapped from exc
+                await asyncio.sleep(self._backoff_base_seconds * (attempt + 1))
 
         final_usage = GenerationUsage(
             input_tokens=0,

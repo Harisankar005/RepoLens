@@ -258,12 +258,17 @@ def _is_retryable_status(status_code: int | None) -> bool:
 
 def _extract_retry_after_seconds(exc: Exception) -> float | None:
     msg = str(exc)
-    match = re.search(r"retry[- ]after[:\s]+(\d+(?:\.\d+)?)", msg, re.IGNORECASE)
-    if match:
-        try:
-            return min(60.0, max(0.1, float(match.group(1))))
-        except ValueError:
-            return None
+    for pattern in (
+        r"retry[- ]after[:\s]+(\d+(?:\.\d+)?)",
+        r"retry\s+in\s+(\d+(?:\.\d+)?)\s*s",
+        r"retryDelay['\"]?\s*:\s*['\"](\d+(?:\.\d+)?)s['\"]",
+    ):
+        match = re.search(pattern, msg, re.IGNORECASE)
+        if match:
+            try:
+                return min(65.0, max(0.1, float(match.group(1))))
+            except ValueError:
+                return None
     return None
 
 
