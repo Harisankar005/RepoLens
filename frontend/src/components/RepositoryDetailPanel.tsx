@@ -5,20 +5,33 @@ import {
   Cpu,
   ExternalLink,
   FileCode2,
+  GitCommitHorizontal,
   GitFork,
+  History,
   Layers,
   Loader2,
   MessageSquareText,
+  Pin,
   Search,
+  Trash2,
+  Webhook,
 } from "lucide-react";
 
 import {
+  cleanupRepositorySnapshots,
+  deleteRepositorySnapshot,
   getRepositoryDetail,
   getRepositoryFiles,
   getRepositorySymbols,
   type IndexedFileItem,
+  listRepositorySnapshots,
+  listRepositoryWebhooks,
+  protectRepositorySnapshot,
   type RepositoryDetailResponse,
+  type SnapshotCleanupResponse,
+  type SnapshotSummary,
   type SymbolItem,
+  type WebhookDeliveryItem,
 } from "../api/repositories";
 import {
   cancelEmbeddingJob,
@@ -51,12 +64,22 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
   const graphTabId = useId();
   const searchTabId = useId();
   const askTabId = useId();
+  const historyTabId = useId();
+  const snapshotSelectId = useId();
 
   const [detail, setDetail] = useState<RepositoryDetailResponse | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"files" | "symbols" | "graph" | "search" | "ask">(
-    "files",
-  );
+  const [activeTab, setActiveTab] = useState<
+    "files" | "symbols" | "graph" | "search" | "ask" | "history"
+  >("files");
+
+  // Snapshot history & webhooks state
+  const [snapshots, setSnapshots] = useState<SnapshotSummary[]>([]);
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState<string | null>(null);
+  const [webhooks, setWebhooks] = useState<WebhookDeliveryItem[]>([]);
+  const [historyActionPending, setHistoryActionPending] = useState<boolean>(false);
+  const [historyMessage, setHistoryMessage] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   // Embedding status state
   const [embeddingStatus, setEmbeddingStatus] = useState<EmbeddingStatusResponse | null>(null);
@@ -80,6 +103,9 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
   useEffect(() => {
     setFilesOffset(0);
     setSymbolsOffset(0);
+    setSelectedSnapshotId(null);
+    setHistoryMessage(null);
+    setHistoryError(null);
   }, [repoId]);
 
   const loadDetail = useCallback(
@@ -96,24 +122,59 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
     [repoId],
   );
 
-  const loadEmbeddingStatus = useCallback(
+  const loadSnapshotsAndWebhooks = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const res = await getEmbeddingStatus(repoId, undefined, signal);
-        setEmbeddingStatus(res);
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
+        const [snapsRes, whRes] = await Promise.all([
+          listRepositorySnapshots(repoId, { limit: 30, offset: 0 }, signal),
+          listRepositoryWebhooks(repoId, { limit: 20, offset: 0 }, signal),
+        ]);
+        if (
+          Array.isArray(snapsRes?.items) &&
+          snapsRes.items.every((s) => typeof s?.commit_sha === "string")
+        ) {
+          setSnapshots(snapsRes.items);
+        } else {
+          setSnapshots([]);
+        }
+        if (
+          Array.isArray(whRes?.items) &&
+          whRes.items.every((w) => typeof w?.delivery_id === "string")
+        ) {
+          setWebhooks(whRes.items);
+        } else {
+          setWebhooks([]);
+        }
+      } catch {
+        // Optional endpoints when mocked in legacy unit tests.
       }
     },
     [repoId],
   );
 
+  const loadEmbeddingStatus = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const res = await getEmbeddingStatus(
+          repoId,
+          selectedSnapshotId ?? undefined,
+          signal,
+        );
+        setEmbeddingStatus(res);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      }
+    },
+    [repoId, selectedSnapshotId],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     void loadDetail(controller.signal);
+    void loadSnapshotsAndWebhooks(controller.signal);
     void loadEmbeddingStatus(controller.signal);
     return () => controller.abort();
-  }, [loadDetail, loadEmbeddingStatus, refreshToken]);
+  }, [loadDetail, loadSnapshotsAndWebhooks, loadEmbeddingStatus, refreshToken]);
 
   const embeddingJobActive =
     embeddingStatus?.latest_job?.status === "queued" ||
@@ -135,14 +196,72 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
     setEmbeddingActionPending(true);
     setEmbeddingActionError(null);
     try {
-      await triggerRepositoryEmbedding(repoId);
+      await triggerRepositoryEmbedding(repoId, selectedSnapshotId ?? undefined);
       await loadEmbeddingStatus();
     } catch (err) {
+      await loadEmbeddingStatus();
       setEmbeddingActionError(
         err instanceof Error ? err.message : "Failed to start embedding job.",
       );
     } finally {
       setEmbeddingActionPending(false);
+    }
+  }
+
+  async function handleToggleSnapshotProtect(snapshotId: string, currentlyProtected: boolean) {
+    setHistoryActionPending(true);
+    setHistoryError(null);
+    setHistoryMessage(null);
+    try {
+      await protectRepositorySnapshot(repoId, snapshotId, !currentlyProtected);
+      await loadSnapshotsAndWebhooks();
+      setHistoryMessage(
+        !currentlyProtected
+          ? "Snapshot pinned against automatic retention pruning."
+          : "Snapshot retention pin removed.",
+      );
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Failed to update snapshot pin.");
+    } finally {
+      setHistoryActionPending(false);
+    }
+  }
+
+  async function handleDeleteSnapshot(snapshotId: string) {
+    setHistoryActionPending(true);
+    setHistoryError(null);
+    setHistoryMessage(null);
+    try {
+      await deleteRepositorySnapshot(repoId, snapshotId);
+      if (selectedSnapshotId === snapshotId) {
+        setSelectedSnapshotId(null);
+      }
+      await loadSnapshotsAndWebhooks();
+      setHistoryMessage("Historical snapshot deleted.");
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Failed to delete snapshot.");
+    } finally {
+      setHistoryActionPending(false);
+    }
+  }
+
+  async function handleCleanupSnapshots() {
+    setHistoryActionPending(true);
+    setHistoryError(null);
+    setHistoryMessage(null);
+    try {
+      const res: SnapshotCleanupResponse = await cleanupRepositorySnapshots(repoId);
+      if (selectedSnapshotId && res.deleted_snapshot_ids.includes(selectedSnapshotId)) {
+        setSelectedSnapshotId(null);
+      }
+      await loadSnapshotsAndWebhooks();
+      setHistoryMessage(
+        `Retention cleanup completed: removed ${res.deleted_count} old snapshot(s), preserved ${res.preserved_count} active/recent snapshot(s).`,
+      );
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Retention cleanup failed.");
+    } finally {
+      setHistoryActionPending(false);
     }
   }
 
@@ -172,6 +291,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             offset: filesOffset,
             language: fileLangFilter || undefined,
             pathPrefix: filePrefixFilter || undefined,
+            snapshotId: selectedSnapshotId ?? undefined,
           },
           controller.signal,
         );
@@ -182,7 +302,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
       }
     })();
     return () => controller.abort();
-  }, [repoId, filesOffset, fileLangFilter, filePrefixFilter, refreshToken]);
+  }, [repoId, filesOffset, fileLangFilter, filePrefixFilter, selectedSnapshotId, refreshToken]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -195,6 +315,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             offset: symbolsOffset,
             symbolType: symbolTypeFilter || undefined,
             q: symbolQuery || undefined,
+            snapshotId: selectedSnapshotId ?? undefined,
           },
           controller.signal,
         );
@@ -205,7 +326,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
       }
     })();
     return () => controller.abort();
-  }, [repoId, symbolsOffset, symbolTypeFilter, symbolQuery, refreshToken]);
+  }, [repoId, symbolsOffset, symbolTypeFilter, symbolQuery, selectedSnapshotId, refreshToken]);
 
   if (detailError) {
     return (
@@ -232,9 +353,15 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
   }
 
   const { repository, language_distribution: languages } = detail;
-  const snap = repository.latest_snapshot;
+  const selectedSnapFromHistory =
+    selectedSnapshotId !== null
+      ? snapshots.find((s) => s.id === selectedSnapshotId) ?? null
+      : null;
+  const snap = selectedSnapFromHistory ?? repository.latest_snapshot;
   const job = repository.latest_job;
   const totalLangFiles = languages.reduce((acc, item) => acc + item.file_count, 0);
+  const completedSnapshots = snapshots.filter((s) => s.status === "completed");
+  const diffSummary = snap?.diff_summary_json;
 
   const indexingDurationSec =
     snap && snap.completed_at
@@ -267,13 +394,43 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
         </div>
 
         {snap && (
-          <div className="text-secondary space-y-1 text-right font-mono text-xs">
-            <p>
-              Commit: <strong className="text-inherit">{snap.commit_sha}</strong>
-            </p>
+          <div className="text-secondary space-y-1.5 text-right font-mono text-xs">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {snap.indexing_mode && <StatusBadge status={snap.indexing_mode} />}
+              <p>
+                Commit: <strong className="text-inherit">{snap.commit_sha}</strong>
+              </p>
+            </div>
             <p>
               Ref: {snap.branch_or_ref} · Config: {snap.parser_config_version}
             </p>
+            {completedSnapshots.length > 1 && (
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <label htmlFor={snapshotSelectId} className="font-sans text-[11px] font-medium">
+                  Snapshot:
+                </label>
+                <select
+                  id={snapshotSelectId}
+                  value={selectedSnapshotId ?? repository.latest_snapshot_id ?? snap.id}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSelectedSnapshotId(
+                      nextVal === repository.latest_snapshot_id ? null : nextVal,
+                    );
+                    setFilesOffset(0);
+                    setSymbolsOffset(0);
+                  }}
+                  className="surface-muted min-h-8 rounded px-2 py-1 font-mono text-[11px]"
+                >
+                  {completedSnapshots.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.commit_sha.slice(0, 7)} ({s.indexing_mode ?? "full"}
+                      {s.id === repository.latest_snapshot_id ? " · latest" : ""})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -384,6 +541,109 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
               </ul>
             </div>
           )}
+
+          {(diffSummary && Object.keys(diffSummary).length > 0) ||
+          job?.current_stage === "completed_no_change" ||
+          snap.fallback_reason ? (
+            <div className="surface-muted mt-5 rounded-lg p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-sm font-semibold">
+                  <GitCommitHorizontal
+                    className="h-4 w-4 text-sky-600 dark:text-sky-400"
+                    aria-hidden="true"
+                  />
+                  <span>Incremental Diff &amp; Reuse Summary</span>
+                </h3>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                  {snap.indexing_mode && <StatusBadge status={snap.indexing_mode} />}
+                  {snap.fallback_reason && (
+                    <span className="text-secondary">
+                      Fallback: {snap.fallback_reason}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {job?.current_stage === "completed_no_change" && (
+                <p className="text-secondary mt-2 text-xs">
+                  Repository is already at commit{" "}
+                  <code className="font-mono font-semibold">{snap.commit_sha.slice(0, 12)}</code>.
+                  Reused {job.reused_files ?? snap.file_count} files,{" "}
+                  {job.reused_chunks ?? snap.chunk_count} chunks, and{" "}
+                  {job.reused_embeddings ?? 0} cached embeddings with zero reparsing.
+                </p>
+              )}
+
+              {diffSummary && Object.keys(diffSummary).length > 0 && (
+                <div className="mt-3 space-y-2 text-xs">
+                  <div className="flex flex-wrap gap-3 font-mono">
+                    <span className="text-emerald-700 dark:text-emerald-400">
+                      +{diffSummary.added_files ?? 0} added
+                    </span>
+                    <span className="text-sky-700 dark:text-sky-400">
+                      ~{diffSummary.modified_files ?? 0} modified
+                    </span>
+                    <span className="text-rose-700 dark:text-rose-400">
+                      -{diffSummary.deleted_files ?? 0} deleted
+                    </span>
+                    <span className="text-amber-700 dark:text-amber-400">
+                      -&gt;{diffSummary.renamed_files ?? 0} renamed
+                    </span>
+                    <span className="text-secondary">
+                      ={diffSummary.unchanged_files ?? 0} unchanged
+                    </span>
+                    {snap.graph_recompute_duration_ms !== undefined &&
+                      snap.graph_recompute_duration_ms !== null && (
+                        <span className="text-secondary">
+                          Graph: {snap.graph_recompute_duration_ms.toFixed(1)} ms
+                        </span>
+                      )}
+                  </div>
+                  <p className="text-secondary font-mono">
+                    Files reused: {diffSummary.reused_files ?? 0} · Files reparsed:{" "}
+                    {diffSummary.reparsed_files ?? 0} · Chunks reused:{" "}
+                    {diffSummary.reused_chunks ?? 0} · Chunks recomputed:{" "}
+                    {diffSummary.recomputed_chunks ?? 0}
+                    {job?.reused_embeddings !== undefined
+                      ? ` · Embeddings cached: ${job.reused_embeddings}`
+                      : ""}
+                  </p>
+                  {((diffSummary.added_paths?.length ?? 0) > 0 ||
+                    (diffSummary.modified_paths?.length ?? 0) > 0 ||
+                    (diffSummary.deleted_paths?.length ?? 0) > 0 ||
+                    (diffSummary.renamed_paths?.length ?? 0) > 0) && (
+                    <details className="pt-1">
+                      <summary className="cursor-pointer font-medium hover:underline">
+                        View changed file paths
+                      </summary>
+                      <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto font-mono text-[11px]">
+                        {diffSummary.added_paths?.map((p) => (
+                          <li key={`a-${p}`} className="text-emerald-700 dark:text-emerald-400">
+                            + {p}
+                          </li>
+                        ))}
+                        {diffSummary.modified_paths?.map((p) => (
+                          <li key={`m-${p}`} className="text-sky-700 dark:text-sky-400">
+                            ~ {p}
+                          </li>
+                        ))}
+                        {diffSummary.renamed_paths?.map((p) => (
+                          <li key={`r-${p}`} className="text-amber-700 dark:text-amber-400">
+                            -&gt; {p}
+                          </li>
+                        ))}
+                        {diffSummary.deleted_paths?.map((p) => (
+                          <li key={`d-${p}`} className="text-rose-700 dark:text-rose-400">
+                            - {p}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : null}
 
           {embeddingStatus && (
             <div className="surface-muted mt-5 rounded-lg p-4">
@@ -542,12 +802,27 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 onClick={() => setActiveTab("ask")}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowLeft") setActiveTab("search");
-                  if (e.key === "ArrowRight") setActiveTab("files");
+                  if (e.key === "ArrowRight") setActiveTab("history");
                 }}
                 className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
                 <MessageSquareText className="h-4 w-4" aria-hidden="true" />
                 <span>Ask Codebase</span>
+              </button>
+              <button
+                type="button"
+                id={historyTabId}
+                role="tab"
+                aria-selected={activeTab === "history"}
+                onClick={() => setActiveTab("history")}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") setActiveTab("ask");
+                  if (e.key === "ArrowRight") setActiveTab("files");
+                }}
+                className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
+              >
+                <History className="h-4 w-4" aria-hidden="true" />
+                <span>History &amp; Webhooks ({snapshots.length})</span>
               </button>
             </div>
 
@@ -828,6 +1103,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             <div role="tabpanel" aria-labelledby={searchTabId} hidden={activeTab !== "search"}>
               <CodeSearchPanel
                 repoId={repoId}
+                snapshotId={snap.id}
                 languages={languages}
                 embeddingStatus={embeddingStatus}
               />
@@ -837,6 +1113,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             <div role="tabpanel" aria-labelledby={askTabId} hidden={activeTab !== "ask"}>
               <AskCodebasePanel
                 repoId={repoId}
+                snapshotId={snap.id}
                 repoOwner={repository.owner}
                 repoName={repository.name}
                 languages={languages}
@@ -844,6 +1121,204 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 symbols={symbols}
                 embeddingStatus={embeddingStatus}
               />
+            </div>
+
+            {/* Snapshot History, Retention & Webhook Deliveries Tab Panel */}
+            <div role="tabpanel" aria-labelledby={historyTabId} hidden={activeTab !== "history"}>
+              <div className="space-y-6 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold">Snapshot History &amp; Retention</h3>
+                    <p className="text-secondary text-xs">
+                      Active, pinned, and recent snapshots are automatically protected during
+                      retention cleanup.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={historyActionPending}
+                    onClick={() => void handleCleanupSnapshots()}
+                    className="surface-muted inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Run Retention Cleanup</span>
+                  </button>
+                </div>
+
+                {historyMessage && (
+                  <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    {historyMessage}
+                  </p>
+                )}
+                {historyError && (
+                  <p role="alert" className="text-xs font-medium text-rose-700 dark:text-rose-400">
+                    {historyError}
+                  </p>
+                )}
+
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Repository snapshot history"
+                  className="table-wrapper"
+                >
+                  <table className="data-table">
+                    <caption className="visually-hidden">
+                      Commit-pinned snapshots and incremental lineage
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Commit</th>
+                        <th scope="col">Mode</th>
+                        <th scope="col">Files / Chunks</th>
+                        <th scope="col">Graph</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {snapshots.map((s) => {
+                        const isActive = s.id === repository.latest_snapshot_id;
+                        const isPinned = Boolean(s.retention_protected);
+                        return (
+                          <tr key={s.id}>
+                            <td data-label="Commit" className="font-mono text-xs">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedSnapshotId(isActive ? null : s.id);
+                                  setFilesOffset(0);
+                                  setSymbolsOffset(0);
+                                }}
+                                className="font-semibold hover:underline"
+                              >
+                                {(s.commit_sha ?? "").slice(0, 7)}
+                              </button>
+                              {isActive && (
+                                <span className="ml-1.5 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                                  Latest
+                                </span>
+                              )}
+                            </td>
+                            <td data-label="Mode">
+                              <StatusBadge status={s.indexing_mode ?? "full"} />
+                            </td>
+                            <td data-label="Files / Chunks" className="font-mono text-xs">
+                              {s.file_count} / {s.chunk_count}
+                            </td>
+                            <td data-label="Graph" className="font-mono text-xs">
+                              {s.graph_node_count ?? 0}n · {s.graph_edge_count ?? 0}e
+                            </td>
+                            <td data-label="Status">
+                              <StatusBadge status={s.status} />
+                            </td>
+                            <td data-label="Actions">
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={historyActionPending}
+                                  onClick={() => void handleToggleSnapshotProtect(s.id, isPinned)}
+                                  className="surface-muted inline-flex min-h-8 items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold disabled:opacity-50"
+                                >
+                                  <Pin className="h-3 w-3" aria-hidden="true" />
+                                  <span>{isPinned ? "Pinned" : "Pin"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={historyActionPending || isActive || isPinned}
+                                  onClick={() => void handleDeleteSnapshot(s.id)}
+                                  title={
+                                    isActive
+                                      ? "Latest active snapshot is protected"
+                                      : isPinned
+                                        ? "Pinned snapshot is protected"
+                                        : "Delete historical snapshot"
+                                  }
+                                  className="surface-muted inline-flex min-h-8 items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold text-rose-700 disabled:opacity-40 dark:text-rose-400"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                  <span>Delete</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {snapshots.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="text-secondary py-6 text-center text-xs">
+                            No snapshots recorded yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                      <Webhook className="h-4 w-4" aria-hidden="true" />
+                      <span>GitHub Webhook Deliveries ({webhooks.length})</span>
+                    </h3>
+                    <p className="text-secondary text-xs">
+                      Signed <code className="font-mono">POST /api/v1/webhooks/github</code>{" "}
+                      events trigger automatic incremental updates. Without webhooks, use manual{" "}
+                      <strong>Reindex</strong> or <strong>Full Rebuild</strong> above.
+                    </p>
+                  </div>
+
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Webhook delivery audit log"
+                    className="table-wrapper"
+                  >
+                    <table className="data-table">
+                      <caption className="visually-hidden">
+                        Recent signature-verified GitHub webhook deliveries
+                      </caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Delivery</th>
+                          <th scope="col">Event</th>
+                          <th scope="col">Branch / Commit</th>
+                          <th scope="col">Status</th>
+                          <th scope="col">Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {webhooks.map((wh) => (
+                          <tr key={wh.id}>
+                            <td data-label="Delivery" className="font-mono text-xs">
+                              {(wh.delivery_id ?? "").slice(0, 14)}
+                            </td>
+                            <td data-label="Event" className="font-mono text-xs">
+                              {wh.event_type}
+                            </td>
+                            <td data-label="Branch / Commit" className="font-mono text-xs">
+                              {wh.branch_ref ?? "—"} @ {wh.after_sha ? wh.after_sha.slice(0, 7) : "—"}
+                            </td>
+                            <td data-label="Status">
+                              <StatusBadge status={wh.status} />
+                            </td>
+                            <td data-label="Reason" className="text-secondary font-mono text-xs">
+                              {wh.status_reason ?? "—"}
+                            </td>
+                          </tr>
+                        ))}
+                        {webhooks.length === 0 && (
+                          <tr>
+                            <td colSpan={5} className="text-secondary py-6 text-center text-xs">
+                              No webhook deliveries recorded for this repository yet.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </>

@@ -41,10 +41,11 @@ const FALLBACK_CAPABILITIES: PhaseCapability[] = [
   },
   {
     id: "incremental-sync",
-    name: "Incremental Commit-Diff Indexing",
+    name: "Incremental Commit-Diff Indexing & Webhooks",
     target_phase: "Phase 5",
-    status: "planned",
-    summary: "Delta re-indexing on git diffs and webhook triggers.",
+    status: "implemented",
+    summary:
+      "Git commit-diff incremental indexing with embedding reuse, signature-verified GitHub webhooks with coalescing, and snapshot retention.",
   },
 ];
 
@@ -57,8 +58,8 @@ export function ArchitectureOverview({ capabilities }: ArchitectureOverviewProps
         Subsystem Implementation Status
       </h2>
       <p className="text-secondary mt-1 text-sm">
-        Phases 1–4 are active and verified; Phase 5 capabilities remain explicitly marked as
-        planned until implemented and tested.
+        Phases 1–5 are active and verified across ingestion, incremental sync, hybrid retrieval,
+        dependency intelligence, and citation-backed RAG.
       </p>
 
       <ul className="mt-5 grid gap-3 md:grid-cols-2">

@@ -47,19 +47,21 @@ export function App() {
     }
   }, []);
 
-  const loadRepositories = useCallback(async (signal?: AbortSignal) => {
-    setLoadingRepos(true);
-    try {
-      const res = await listRepositories({ limit: 50, offset: 0 }, signal);
-      setRepositories(res.items);
-      setRepoTotal(res.total);
-      setSelectedRepoId((current) => {
-        if (current && res.items.some((r) => r.id === current)) {
-          return current;
-        }
-        return res.items[0]?.id ?? null;
-      });
-    } catch (err) {
+  const loadRepositories = useCallback(
+    async (signal?: AbortSignal, preferredRepoId?: string) => {
+      setLoadingRepos(true);
+      try {
+        const res = await listRepositories({ limit: 50, offset: 0 }, signal);
+        setRepositories(res.items);
+        setRepoTotal(res.total);
+        setSelectedRepoId((current) => {
+          const candidate = preferredRepoId ?? current;
+          if (candidate && (res.items.some((r) => r.id === candidate) || preferredRepoId)) {
+            return candidate;
+          }
+          return res.items[0]?.id ?? null;
+        });
+      } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
       }
@@ -111,7 +113,7 @@ export function App() {
     try {
       const res = await submitRepository(url, branchOrRef);
       setSelectedRepoId(res.repository.id);
-      await loadRepositories();
+      await loadRepositories(undefined, res.repository.id);
       setDetailRefreshToken((t) => t + 1);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Failed to submit repository.");
@@ -120,13 +122,13 @@ export function App() {
     }
   }
 
-  async function handleReindex(repoId: string) {
+  async function handleReindex(repoId: string, mode: "auto" | "full" = "auto") {
     setActionPendingId(repoId);
     setSubmitError(null);
     try {
-      await reindexRepository(repoId);
+      await reindexRepository(repoId, undefined, mode);
       setSelectedRepoId(repoId);
-      await loadRepositories();
+      await loadRepositories(undefined, repoId);
       setDetailRefreshToken((t) => t + 1);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Failed to trigger reindex.");
@@ -202,7 +204,7 @@ export function App() {
       </main>
 
       <footer className="mx-auto w-full max-w-6xl px-6 py-6 text-xs text-secondary">
-        RepoLens · Open-Source Codebase Intelligence · Phase 4 Dependency Graph &amp;
+        RepoLens · Open-Source Codebase Intelligence · Incremental Indexing, Dependency Graph &amp;
         Citation-Backed RAG
       </footer>
     </div>
