@@ -16,6 +16,7 @@ from repolens_api.db.models import (
     Repository,
     Snapshot,
     Symbol,
+    WebhookDelivery,
 )
 from repolens_api.db.repository_store import LanguageStat
 from repolens_api.graph.models import GraphEdgeView, GraphNodeView
@@ -33,9 +34,10 @@ class CreateRepositoryRequest(BaseModel):
 
 
 class ReindexRepositoryRequest(BaseModel):
-    """Optional request body for triggering a fresh full re-index."""
+    """Optional request body for triggering an incremental or full re-index."""
 
     branch_or_ref: str | None = Field(default=None, max_length=255)
+    mode: Literal["auto", "full"] = "auto"
 
 
 class SnapshotSummary(BaseModel):
@@ -43,9 +45,13 @@ class SnapshotSummary(BaseModel):
 
     id: uuid.UUID
     repository_id: uuid.UUID
+    parent_snapshot_id: uuid.UUID | None = None
     commit_sha: str
     branch_or_ref: str
     status: str
+    indexing_mode: str = "full"
+    fallback_reason: str | None = None
+    diff_summary_json: dict[str, Any] = Field(default_factory=dict)
     parser_config_version: str
     chunk_config: dict[str, Any]
     file_count: int
@@ -58,19 +64,30 @@ class SnapshotSummary(BaseModel):
     total_source_bytes: int
     clone_duration_ms: float | None
     parse_duration_ms: float | None
+    graph_recompute_duration_ms: float | None = None
     persist_duration_ms: float | None
+    retention_protected: bool = False
     started_at: datetime
     completed_at: datetime | None
     created_at: datetime
 
     @classmethod
-    def from_orm_model(cls, snap: Snapshot) -> SnapshotSummary:
+    def from_orm_model(
+        cls,
+        snap: Snapshot,
+        *,
+        retention_protected: bool = False,
+    ) -> SnapshotSummary:
         return cls(
             id=snap.id,
             repository_id=snap.repository_id,
+            parent_snapshot_id=getattr(snap, "parent_snapshot_id", None),
             commit_sha=snap.commit_sha,
             branch_or_ref=snap.branch_or_ref,
             status=snap.status,
+            indexing_mode=getattr(snap, "indexing_mode", "full") or "full",
+            fallback_reason=getattr(snap, "fallback_reason", None),
+            diff_summary_json=dict(getattr(snap, "diff_summary_json", {}) or {}),
             parser_config_version=snap.parser_config_version,
             chunk_config=dict(snap.chunk_config),
             file_count=snap.file_count,
@@ -83,7 +100,9 @@ class SnapshotSummary(BaseModel):
             total_source_bytes=snap.total_source_bytes,
             clone_duration_ms=snap.clone_duration_ms,
             parse_duration_ms=snap.parse_duration_ms,
+            graph_recompute_duration_ms=getattr(snap, "graph_recompute_duration_ms", None),
             persist_duration_ms=snap.persist_duration_ms,
+            retention_protected=retention_protected,
             started_at=snap.started_at,
             completed_at=snap.completed_at,
             created_at=snap.created_at,
@@ -96,8 +115,13 @@ class JobSummary(BaseModel):
     id: uuid.UUID
     repository_id: uuid.UUID
     snapshot_id: uuid.UUID | None
+    base_snapshot_id: uuid.UUID | None = None
     requested_ref: str | None
     resolved_commit_sha: str | None
+    base_commit_sha: str | None = None
+    target_commit_sha: str | None = None
+    indexing_mode: str = "auto"
+    trigger_source: str = "manual"
     status: str
     current_stage: str
     attempt_count: int
@@ -107,6 +131,13 @@ class JobSummary(BaseModel):
     processed_files: int
     produced_chunks: int
     extracted_symbols: int
+    reused_files: int = 0
+    reparsed_files: int = 0
+    reused_chunks: int = 0
+    recomputed_chunks: int = 0
+    reused_embeddings: int = 0
+    fallback_reason: str | None = None
+    coalesced_count: int = 0
     elapsed_seconds: float
     error_code: str | None
     error_message: str | None
@@ -128,8 +159,13 @@ class JobSummary(BaseModel):
             id=job.id,
             repository_id=job.repository_id,
             snapshot_id=job.snapshot_id,
+            base_snapshot_id=getattr(job, "base_snapshot_id", None),
             requested_ref=job.requested_ref,
             resolved_commit_sha=job.resolved_commit_sha,
+            base_commit_sha=getattr(job, "base_commit_sha", None),
+            target_commit_sha=getattr(job, "target_commit_sha", None),
+            indexing_mode=getattr(job, "indexing_mode", "auto") or "auto",
+            trigger_source=getattr(job, "trigger_source", "manual") or "manual",
             status=job.status,
             current_stage=job.current_stage,
             attempt_count=job.attempt_count,
@@ -139,6 +175,13 @@ class JobSummary(BaseModel):
             processed_files=job.processed_files,
             produced_chunks=job.produced_chunks,
             extracted_symbols=job.extracted_symbols,
+            reused_files=int(getattr(job, "reused_files", 0) or 0),
+            reparsed_files=int(getattr(job, "reparsed_files", 0) or 0),
+            reused_chunks=int(getattr(job, "reused_chunks", 0) or 0),
+            recomputed_chunks=int(getattr(job, "recomputed_chunks", 0) or 0),
+            reused_embeddings=int(getattr(job, "reused_embeddings", 0) or 0),
+            fallback_reason=getattr(job, "fallback_reason", None),
+            coalesced_count=int(getattr(job, "coalesced_count", 0) or 0),
             elapsed_seconds=elapsed,
             error_code=job.error_code,
             error_message=job.error_message,
@@ -931,3 +974,105 @@ class GraphCyclesResponse(BaseModel):
     truncated: bool = False
     truncation_reason: str | None = None
     items: list[GraphCycleComponentItem]
+
+
+# --- Phase 5: Snapshot History, Retention & Webhook Schemas ---
+
+
+class PaginatedSnapshotsResponse(BaseModel):
+    """Paginated snapshot lineage and incremental diff history for a repository."""
+
+    repository_id: uuid.UUID
+    latest_snapshot_id: uuid.UUID | None
+    items: list[SnapshotSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class SnapshotRetentionProtectRequest(BaseModel):
+    """Toggle retention protection on a snapshot."""
+
+    protected: bool
+
+
+class SnapshotCleanupRequest(BaseModel):
+    """Optional override parameters for manual snapshot retention cleanup."""
+
+    retention_count: int | None = Field(default=None, ge=1, le=100)
+    max_age_days: int | None = Field(default=None, ge=0, le=3650)
+
+
+class SnapshotCleanupResponse(BaseModel):
+    """Result of executing repository snapshot retention cleanup."""
+
+    repository_id: uuid.UUID
+    deleted_snapshot_ids: list[uuid.UUID]
+    preserved_snapshot_ids: list[uuid.UUID]
+    deleted_count: int
+    preserved_count: int
+
+
+class WebhookReceiptResponse(BaseModel):
+    """Structured acknowledgement returned to GitHub webhook deliveries."""
+
+    delivery_id: str
+    event_type: str
+    status: str
+    status_reason: str | None = None
+    repository_id: uuid.UUID | None = None
+    indexing_job_id: uuid.UUID | None = None
+    coalesced: bool = False
+    queue_dispatched: bool = False
+
+
+class WebhookDeliveryItem(BaseModel):
+    """Non-secret webhook delivery audit log entry."""
+
+    id: uuid.UUID
+    delivery_id: str
+    event_type: str
+    repository_id: uuid.UUID | None
+    repository_full_name: str
+    branch_ref: str | None
+    before_sha: str | None
+    after_sha: str | None
+    commit_timestamp: datetime | None
+    signature_verified: bool
+    status: str
+    status_reason: str | None
+    indexing_job_id: uuid.UUID | None
+    payload_json: dict[str, Any]
+    received_at: datetime
+    processed_at: datetime | None
+
+    @classmethod
+    def from_orm_model(cls, item: WebhookDelivery) -> WebhookDeliveryItem:
+        return cls(
+            id=item.id,
+            delivery_id=item.delivery_id,
+            event_type=item.event_type,
+            repository_id=item.repository_id,
+            repository_full_name=item.repository_full_name,
+            branch_ref=item.branch_ref,
+            before_sha=item.before_sha,
+            after_sha=item.after_sha,
+            commit_timestamp=item.commit_timestamp,
+            signature_verified=item.signature_verified,
+            status=item.status,
+            status_reason=item.status_reason,
+            indexing_job_id=item.indexing_job_id,
+            payload_json=dict(item.payload_json),
+            received_at=item.received_at,
+            processed_at=item.processed_at,
+        )
+
+
+class PaginatedWebhookDeliveriesResponse(BaseModel):
+    """Paginated list of verified webhook deliveries for a repository."""
+
+    repository_id: uuid.UUID
+    items: list[WebhookDeliveryItem]
+    total: int
+    limit: int
+    offset: int

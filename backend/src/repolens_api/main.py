@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from repolens_api.api.routes.graph import router as graph_router
 from repolens_api.api.routes.health import router as health_router
@@ -17,6 +18,7 @@ from repolens_api.api.routes.jobs import router as jobs_router
 from repolens_api.api.routes.repositories import router as repositories_router
 from repolens_api.api.routes.retrieval import router as retrieval_router
 from repolens_api.api.routes.system import router as system_router
+from repolens_api.api.routes.webhooks import router as webhooks_router
 from repolens_api.core.config import Settings, get_settings
 from repolens_api.core.exceptions import register_exception_handlers
 from repolens_api.core.logging import configure_logging, request_id_ctx
@@ -59,7 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=resolved_settings.version,
         description=(
             "RepoLens open-source AI codebase intelligence engine "
-            "(Phase 4 Dependency Graph & Code Intelligence)."
+            "(Phase 5 Incremental Indexing, Webhooks & Production Hardening)."
         ),
         lifespan=lifespan,
     )
@@ -71,7 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 
@@ -84,9 +86,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         token = request_id_ctx.set(request_id)
         started = time.perf_counter()
         try:
+            content_length = request.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    if int(content_length) > resolved_settings.api_max_request_bytes:
+                        resp = JSONResponse(
+                            status_code=413,
+                            content={
+                                "error": {
+                                    "code": "payload_too_large",
+                                    "message": "Request payload exceeds configured size limit.",
+                                    "request_id": request_id,
+                                }
+                            },
+                        )
+                        resp.headers["X-Request-ID"] = request_id
+                        return resp
+                except ValueError:
+                    pass
             response = await call_next(request)
             duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
             response.headers["X-Request-ID"] = request_id
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Referrer-Policy"] = "no-referrer"
             logger.info(
                 "HTTP request completed",
                 extra={
@@ -107,6 +130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(graph_router)
     app.include_router(jobs_router)
     app.include_router(retrieval_router)
+    app.include_router(webhooks_router)
 
     return app
 

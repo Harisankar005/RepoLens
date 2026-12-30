@@ -8,10 +8,20 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from redis.exceptions import RedisError
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from repolens_api.api.dependencies import get_database, get_job_queue
 from repolens_api.core.config import Settings, get_settings
+from repolens_api.db.models import (
+    ChunkEmbedding,
+    CodeChunk,
+    IndexingJob,
+    Repository,
+    Snapshot,
+    WebhookDelivery,
+)
 from repolens_api.db.session import Database
 from repolens_api.worker.queue import RedisJobQueue
 
@@ -32,7 +42,7 @@ class SchemaDiagnostics(BaseModel):
     """PostgreSQL Alembic schema diagnostic summary."""
 
     alembic_revision: str | None = None
-    expected_revision: str = "0004_phase4_dependency_graph"
+    expected_revision: str = "0006_phase5_incremental_sync"
     migrated: bool = False
 
 
@@ -92,8 +102,8 @@ async def get_system_info(
             )
             schema_diag = SchemaDiagnostics(
                 alembic_revision=rev,
-                expected_revision="0004_phase4_dependency_graph",
-                migrated=(rev == "0004_phase4_dependency_graph"),
+                expected_revision="0006_phase5_incremental_sync",
+                migrated=(rev == "0006_phase5_incremental_sync"),
             )
         except (SQLAlchemyError, TimeoutError, OSError):
             pass
@@ -132,6 +142,7 @@ async def get_system_info(
         integrations={
             "gemini_api_key_configured": settings.has_gemini_key(),
             "github_token_configured": settings.has_github_token(),
+            "github_webhook_secret_configured": settings.has_github_webhook_secret(),
         },
         capabilities=[
             PhaseCapability(
@@ -176,10 +187,13 @@ async def get_system_info(
             ),
             PhaseCapability(
                 id="incremental-sync",
-                name="Incremental Commit-Diff Indexing",
+                name="Incremental Commit-Diff Indexing & Webhooks",
                 target_phase="Phase 5",
-                status="planned",
-                summary="Delta re-indexing on git diffs and webhook triggers.",
+                status="implemented",
+                summary=(
+                    "Git commit-diff incremental indexing with embedding reuse, "
+                    "signature-verified GitHub webhooks with coalescing, and snapshot retention."
+                ),
             ),
         ],
         schema_info=schema_diag,
@@ -193,3 +207,77 @@ async def get_system_info(
             "rrf_k": settings.rag_rrf_k,
         },
     )
+
+
+class OperationalMetricsResponse(BaseModel):
+    """Real-time PostgreSQL and Redis operational counters (never fabricated)."""
+
+    repositories: int = 0
+    snapshots: int = 0
+    snapshots_by_mode: dict[str, int] = {}
+    chunks: int = 0
+    embeddings: int = 0
+    jobs_by_status: dict[str, int] = {}
+    webhook_deliveries_by_status: dict[str, int] = {}
+    active_workers: int = 0
+
+
+@router.get(
+    "/metrics",
+    response_model=OperationalMetricsResponse,
+    summary="Operational database and worker counters for observability",
+)
+async def get_system_metrics(
+    settings: Settings = Depends(get_settings),
+    db: Database = Depends(get_database),
+    queue: RedisJobQueue = Depends(get_job_queue),
+) -> OperationalMetricsResponse:
+    """Query authoritative counts from PostgreSQL and active worker heartbeats from Redis."""
+
+    def _collect(session: Session) -> OperationalMetricsResponse:
+        repo_cnt = int(session.scalar(select(func.count(Repository.id))) or 0)
+        snap_cnt = int(session.scalar(select(func.count(Snapshot.id))) or 0)
+        chunk_cnt = int(session.scalar(select(func.count(CodeChunk.id))) or 0)
+        emb_cnt = int(session.scalar(select(func.count(ChunkEmbedding.id))) or 0)
+        snap_modes = {
+            str(r[0]): int(r[1])
+            for r in session.execute(
+                select(Snapshot.indexing_mode, func.count(Snapshot.id)).group_by(
+                    Snapshot.indexing_mode
+                )
+            ).all()
+        }
+        job_statuses = {
+            str(r[0]): int(r[1])
+            for r in session.execute(
+                select(IndexingJob.status, func.count(IndexingJob.id)).group_by(IndexingJob.status)
+            ).all()
+        }
+        wh_statuses = {
+            str(r[0]): int(r[1])
+            for r in session.execute(
+                select(WebhookDelivery.status, func.count(WebhookDelivery.id)).group_by(
+                    WebhookDelivery.status
+                )
+            ).all()
+        }
+        return OperationalMetricsResponse(
+            repositories=repo_cnt,
+            snapshots=snap_cnt,
+            snapshots_by_mode=snap_modes,
+            chunks=chunk_cnt,
+            embeddings=emb_cnt,
+            jobs_by_status=job_statuses,
+            webhook_deliveries_by_status=wh_statuses,
+        )
+
+    metrics = await db.run_in_session(_collect)
+    try:
+        workers = await asyncio.wait_for(
+            queue.list_active_workers(),
+            timeout=settings.redis_connect_timeout_seconds,
+        )
+        metrics.active_workers = len(workers)
+    except (RedisError, TimeoutError, OSError):
+        pass
+    return metrics

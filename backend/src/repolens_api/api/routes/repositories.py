@@ -16,23 +16,33 @@ from repolens_api.api.schemas import (
     LanguageStatResponse,
     PaginatedFilesResponse,
     PaginatedRepositoriesResponse,
+    PaginatedSnapshotsResponse,
     PaginatedSymbolsResponse,
     ReindexRepositoryRequest,
     RepositoryDetailResponse,
     RepositorySubmissionResponse,
     RepositorySummary,
+    SnapshotCleanupRequest,
+    SnapshotCleanupResponse,
+    SnapshotRetentionProtectRequest,
+    SnapshotSummary,
     SymbolItem,
 )
 from repolens_api.core.config import Settings, get_settings
 from repolens_api.core.exceptions import NotFoundError
 from repolens_api.db.repository_store import (
+    cleanup_repository_snapshots,
     create_indexing_job,
+    delete_snapshot_safely,
     get_latest_job_for_repository,
     get_repository,
     get_snapshot_language_distribution,
+    list_pinned_snapshot_ids,
     list_repositories,
+    list_repository_snapshots,
     list_snapshot_files,
     list_snapshot_symbols,
+    set_snapshot_retention_protection,
     upsert_repository,
 )
 from repolens_api.db.session import Database
@@ -263,7 +273,7 @@ async def get_repository_symbols(
     "/{repo_id}/reindex",
     response_model=RepositorySubmissionResponse,
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Trigger a fresh full re-indexing job for an existing repository",
+    summary="Trigger an incremental or full re-indexing job for an existing repository",
 )
 async def reindex_repository(
     repo_id: uuid.UUID,
@@ -272,8 +282,9 @@ async def reindex_repository(
     db: Database = Depends(get_database),
     queue: RedisJobQueue = Depends(get_job_queue),
 ) -> RepositorySubmissionResponse:
-    """Schedule a new full indexing run for an existing repository."""
+    """Schedule a new incremental or full indexing run for an existing repository."""
     requested_ref = validate_git_ref(payload.branch_or_ref if payload else None)
+    requested_mode = payload.mode if payload else "auto"
 
     def _create(session):  # type: ignore[no-untyped-def]
         repo = get_repository(session, repo_id)
@@ -288,6 +299,8 @@ async def reindex_repository(
             repository_id=repo.id,
             requested_ref=effective_ref,
             max_attempts=settings.job_max_attempts,
+            indexing_mode=requested_mode,
+            trigger_source="manual",
         )
         return repo, job
 
@@ -309,4 +322,132 @@ async def reindex_repository(
         repository=RepositorySummary.from_orm_model(repo, latest_job=job),
         job=JobSummary.from_orm_model(job),
         queue_dispatched=queue_dispatched,
+    )
+
+
+@router.get(
+    "/{repo_id}/snapshots",
+    response_model=PaginatedSnapshotsResponse,
+    summary="List commit-pinned snapshots and incremental diff lineage for a repository",
+)
+async def get_repository_snapshots(
+    repo_id: uuid.UUID,
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Database = Depends(get_database),
+) -> PaginatedSnapshotsResponse:
+    """Return paginated historical and active snapshots ordered newest-first."""
+
+    def _fetch(session):  # type: ignore[no-untyped-def]
+        repo = get_repository(session, repo_id)
+        if repo is None:
+            raise NotFoundError(
+                f"Repository '{repo_id}' was not found.",
+                code="repository_not_found",
+            )
+        items, total = list_repository_snapshots(
+            session, repository_id=repo.id, limit=limit, offset=offset
+        )
+        pinned_ids = list_pinned_snapshot_ids(session, repository_id=repo.id)
+        return repo, items, total, pinned_ids
+
+    repo, items, total, pinned_ids = await db.run_in_session(_fetch)
+    return PaginatedSnapshotsResponse(
+        repository_id=repo.id,
+        latest_snapshot_id=repo.latest_snapshot_id,
+        items=[
+            SnapshotSummary.from_orm_model(s, retention_protected=(s.id in pinned_ids))
+            for s in items
+        ],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/{repo_id}/snapshots/{snapshot_id}/protect",
+    response_model=SnapshotSummary,
+    summary="Pin or unpin a snapshot from automatic retention cleanup",
+)
+async def protect_repository_snapshot(
+    repo_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+    payload: SnapshotRetentionProtectRequest,
+    db: Database = Depends(get_database),
+) -> SnapshotSummary:
+    """Toggle retention_protected pin on a repository snapshot."""
+
+    def _update(session):  # type: ignore[no-untyped-def]
+        repo = get_repository(session, repo_id)
+        if repo is None:
+            raise NotFoundError(
+                f"Repository '{repo_id}' was not found.",
+                code="repository_not_found",
+            )
+        return set_snapshot_retention_protection(
+            session,
+            repository_id=repo.id,
+            snapshot_id=snapshot_id,
+            protected=payload.protected,
+        )
+
+    snap = await db.run_in_session(_update)
+    return SnapshotSummary.from_orm_model(snap, retention_protected=payload.protected)
+
+
+@router.delete(
+    "/{repo_id}/snapshots/{snapshot_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete an inactive historical snapshot",
+)
+async def delete_repository_snapshot(
+    repo_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+    db: Database = Depends(get_database),
+) -> None:
+    """Safely delete an unprotected historical snapshot (rejects active/pinned snapshots)."""
+    await db.run_in_session(
+        lambda session: delete_snapshot_safely(
+            session, repository_id=repo_id, snapshot_id=snapshot_id
+        )
+    )
+
+
+@router.post(
+    "/{repo_id}/snapshots/cleanup",
+    response_model=SnapshotCleanupResponse,
+    summary="Execute configurable snapshot retention cleanup with active-snapshot protection",
+)
+async def cleanup_snapshots_endpoint(
+    repo_id: uuid.UUID,
+    payload: SnapshotCleanupRequest | None = None,
+    settings: Settings = Depends(get_settings),
+    db: Database = Depends(get_database),
+) -> SnapshotCleanupResponse:
+    """Prune eligible old snapshots beyond retention bounds while protecting active ones."""
+    ret_count = (
+        payload.retention_count
+        if payload and payload.retention_count is not None
+        else settings.snapshot_retention_count
+    )
+    max_age = (
+        payload.max_age_days
+        if payload and payload.max_age_days is not None
+        else settings.snapshot_retention_max_age_days
+    )
+    res = await db.run_in_session(
+        lambda session: cleanup_repository_snapshots(
+            session,
+            repository_id=repo_id,
+            retention_count=ret_count,
+            max_age_days=max_age,
+        )
+    )
+    return SnapshotCleanupResponse(
+        repository_id=repo_id,
+        deleted_snapshot_ids=res.deleted_snapshot_ids,
+        preserved_snapshot_ids=res.preserved_snapshot_ids,
+        deleted_count=res.deleted_count,
+        preserved_count=res.preserved_count,
     )
