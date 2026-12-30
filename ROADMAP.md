@@ -43,7 +43,7 @@ Each phase is built strictly incrementally and verified against real running ser
 - [x] Bounded, snapshot-isolated graph context integration in RAG Q&A preserving Phase 3 sufficiency and citation verification gates
 - [x] Reproducible Phase 4 synthetic, independent 5-language, stratified real-repo sample, synthetic scale, and graph-RAG benchmark harness (`benchmarks/run_phase4_benchmark.py`) and full unit/integration/E2E/Docker verification
 
-## Phase 5: Incremental Sync, Webhooks & Hardening (Complete — `v1.0.0` Release-Gate Remediated)
+## Phase 5: Incremental Sync, Webhooks & Hardening (Complete — `v1.0.0`)
 
 - [x] Commit-aware incremental Git indexing (`git diff --name-status -M -z`, targeted ancestor verification, compatibility fingerprinting, unchanged file/chunk/AST-hint/embedding reuse, full graph resolver & SCC recomputation, explicit full-rebuild fallbacks, and explicit `target_commit_sha` checkout)
 - [x] Atomic snapshot publication with canonical `Repository -> IndexingJob -> Snapshot` lock ordering, transactionally safe worker retry supersession, retention pin protection (`snapshot_retention_pins`), configurable snapshot retention cleanup, and fast `no_change` completion path

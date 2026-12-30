@@ -1121,7 +1121,7 @@ describe("RepoLens App", () => {
             JSON.stringify({
               status: "ok",
               service: "RepoLens",
-              version: "0.5.0",
+              version: "1.0.0",
               phase: "phase-5-incremental-indexing",
               timestamp: new Date().toISOString(),
             }),
@@ -1133,7 +1133,7 @@ describe("RepoLens App", () => {
             JSON.stringify({
               status: "ready",
               service: "RepoLens",
-              version: "0.5.0",
+              version: "1.0.0",
               timestamp: new Date().toISOString(),
               checks: {},
             }),
@@ -1144,7 +1144,7 @@ describe("RepoLens App", () => {
           return new Response(
             JSON.stringify({
               service: "RepoLens",
-              version: "0.5.0",
+              version: "1.0.0",
               phase: "phase-5-incremental-indexing",
               environment: "test",
               targets: { postgres: "localhost:5432/repolens", redis: "localhost:6379/0" },

@@ -1,7 +1,7 @@
-# RepoLens Release Notes — `v1.0.0` (Release Candidate on PR #4)
+# RepoLens Release Notes — `v1.0.0`
 
 > [!NOTE]
-> `v1.0.0` completes all five RepoLens phases (Control Plane, AST Indexing & Worker, Hybrid RAG Q&A, Dependency Graph Intelligence, and Incremental Sync / Webhooks / Hardening) and addresses every release-gate security, concurrency, compatibility, and benchmark verification finding prior to tagging.
+> `v1.0.0` completes all five RepoLens phases (Control Plane, AST Indexing & Worker, Hybrid RAG Q&A, Dependency Graph Intelligence, and Incremental Sync / Webhooks / Hardening) together with release-gate security, concurrency, compatibility, and benchmark verification.
 
 ## Highlights Since `v0.4.0`
 

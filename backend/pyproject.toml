@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "repolens-api"
-version = "0.5.0"
+version = "1.0.0"
 description = "RepoLens control-plane API, incremental AST indexing worker, dependency graph, webhooks, and hybrid RAG engine (Phase 5)"
 readme = "README.md"
 requires-python = ">=3.12"

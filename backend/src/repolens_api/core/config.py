@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "RepoLens"
-    version: str = "0.5.0"
+    version: str = "1.0.0"
     phase: str = "phase-5-incremental-indexing"
     env: Literal["development", "staging", "production", "test"] = "development"
 
