@@ -1,0 +1,251 @@
+{
+  "generated_at_utc": "2026-12-30T11:33:45.093042+00:00",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python_version": "3.12.7",
+    "cpu_count": 16,
+    "is_live_gemini": false
+  },
+  "storage_overhead": {
+    "global_graph_nodes_bytes": 37617664,
+    "global_graph_edges_bytes": 130416640,
+    "total_graph_storage_bytes": 168034304
+  },
+  "synthetic_ground_truth": {
+    "ground_truth_edges": 21,
+    "predicted_edges": 25,
+    "matched_edges": 20,
+    "precision": 0.8,
+    "recall": 0.9524,
+    "missed_edges": [
+      [
+        "calls",
+        "symbol:ts/client.ts#ApiClient.log",
+        "external:typescript:lodash.trim",
+        "external"
+      ]
+    ],
+    "extra_edges": [
+      [
+        "calls",
+        "symbol:py/worker.py#FileWorker.write",
+        "symbol:py/base.py#BaseWorker.boot",
+        "internal"
+      ],
+      [
+        "calls",
+        "symbol:ts/client.ts#ApiClient.log",
+        "external:typescript:lodash.default",
+        "external"
+      ],
+      [
+        "calls",
+        "symbol:ts/client.ts#ApiClient.log",
+        "symbol:ts/contracts.ts#BaseClient.ping",
+        "internal"
+      ],
+      [
+        "implements",
+        "symbol:py/base.py#Storage",
+        "external:python:typing.Protocol",
+        "external"
+      ],
+      [
+        "imports",
+        "file:py/base.py",
+        "external:python:typing",
+        "external"
+      ]
+    ],
+    "cycle_detection": {
+      "expected_file_cycle_found": true,
+      "expected_symbol_cycle_found": true,
+      "file_cycles_detected": 1,
+      "symbol_cycles_detected": 1
+    },
+    "impact_analysis_accuracy": {
+      "checks": {
+        "py/base.py_impacted_worker": true,
+        "ts/contracts.ts_impacted_client": true,
+        "go/core/core.go_impacted_main": true
+      },
+      "accuracy": 1.0
+    }
+  },
+  "repositories": [
+    {
+      "repository": "pallets/itsdangerous",
+      "commit_sha": "672971d66a2ef9f85151e53283113f33d642dabd",
+      "files": 49,
+      "symbols": 169,
+      "nodes": 288,
+      "edges": 463,
+      "extract_ms": 77.93,
+      "persist_ms": 387.62,
+      "resolved_internal": 197,
+      "resolved_external": 131,
+      "ambiguous": 83,
+      "unresolved": 52,
+      "resolution_rate": 0.7084,
+      "unresolved_and_ambiguous_rate": 0.2916,
+      "duplicate_edges_collapsed": 1,
+      "file_cycle_count": 0,
+      "cycle_detection_ms": 9.44,
+      "impact_ms": 12.4,
+      "shortest_path_ms": 6.22,
+      "traversal_latency_by_depth": {
+        "depth_1": {
+          "mean_ms": 6.467,
+          "median_ms": 6.139,
+          "p95_ms": 8.288
+        },
+        "depth_2": {
+          "mean_ms": 13.511,
+          "median_ms": 13.722,
+          "p95_ms": 14.885
+        },
+        "depth_3": {
+          "mean_ms": 17.753,
+          "median_ms": 17.545,
+          "p95_ms": 18.827
+        }
+      }
+    },
+    {
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "files": 231,
+      "symbols": 2218,
+      "nodes": 3204,
+      "edges": 7164,
+      "extract_ms": 666.15,
+      "persist_ms": 3745.6,
+      "resolved_internal": 3303,
+      "resolved_external": 1398,
+      "ambiguous": 889,
+      "unresolved": 1574,
+      "resolution_rate": 0.6562,
+      "unresolved_and_ambiguous_rate": 0.3438,
+      "duplicate_edges_collapsed": 21,
+      "file_cycle_count": 2,
+      "cycle_detection_ms": 225.34,
+      "impact_ms": 186.27,
+      "shortest_path_ms": 21.5,
+      "traversal_latency_by_depth": {
+        "depth_1": {
+          "mean_ms": 22.699,
+          "median_ms": 10.353,
+          "p95_ms": 75.832
+        },
+        "depth_2": {
+          "mean_ms": 97.052,
+          "median_ms": 76.662,
+          "p95_ms": 208.585
+        },
+        "depth_3": {
+          "mean_ms": 137.607,
+          "median_ms": 151.018,
+          "p95_ms": 220.441
+        }
+      }
+    },
+    {
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "files": 134,
+      "symbols": 1711,
+      "nodes": 2752,
+      "edges": 9757,
+      "extract_ms": 881.89,
+      "persist_ms": 3954.69,
+      "resolved_internal": 2031,
+      "resolved_external": 4248,
+      "ambiguous": 1218,
+      "unresolved": 2260,
+      "resolution_rate": 0.6435,
+      "unresolved_and_ambiguous_rate": 0.3565,
+      "duplicate_edges_collapsed": 19,
+      "file_cycle_count": 0,
+      "cycle_detection_ms": 190.95,
+      "impact_ms": 25.97,
+      "shortest_path_ms": 10.14,
+      "traversal_latency_by_depth": {
+        "depth_1": {
+          "mean_ms": 11.26,
+          "median_ms": 10.648,
+          "p95_ms": 15.254
+        },
+        "depth_2": {
+          "mean_ms": 113.167,
+          "median_ms": 110.73,
+          "p95_ms": 195.818
+        },
+        "depth_3": {
+          "mean_ms": 104.996,
+          "median_ms": 113.371,
+          "p95_ms": 191.083
+        }
+      }
+    },
+    {
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "files": 691,
+      "symbols": 2955,
+      "nodes": 6782,
+      "edges": 41300,
+      "extract_ms": 3912.58,
+      "persist_ms": 18269.04,
+      "resolved_internal": 8441,
+      "resolved_external": 24010,
+      "ambiguous": 353,
+      "unresolved": 8496,
+      "resolution_rate": 0.7857,
+      "unresolved_and_ambiguous_rate": 0.2143,
+      "duplicate_edges_collapsed": 679,
+      "file_cycle_count": 2,
+      "cycle_detection_ms": 383.26,
+      "impact_ms": 6.85,
+      "shortest_path_ms": 217.49,
+      "traversal_latency_by_depth": {
+        "depth_1": {
+          "mean_ms": 49.284,
+          "median_ms": 30.475,
+          "p95_ms": 107.598
+        },
+        "depth_2": {
+          "mean_ms": 39.928,
+          "median_ms": 28.764,
+          "p95_ms": 77.222
+        },
+        "depth_3": {
+          "mean_ms": 47.573,
+          "median_ms": 30.887,
+          "p95_ms": 101.358
+        }
+      }
+    }
+  ],
+  "graph_assisted_vs_ordinary_rag": {
+    "provider_name": "deterministic_test",
+    "questions_evaluated": 5,
+    "ordinary_rag": {
+      "verified_answered": 5,
+      "latency": {
+        "mean_ms": 141.882,
+        "median_ms": 97.12,
+        "p95_ms": 231.172
+      }
+    },
+    "graph_assisted_rag": {
+      "verified_answered": 5,
+      "total_graph_edges_injected": 60,
+      "avg_graph_edges_per_query": 12.0,
+      "latency": {
+        "mean_ms": 171.822,
+        "median_ms": 113.51,
+        "p95_ms": 275.318
+      }
+    }
+  }
+}

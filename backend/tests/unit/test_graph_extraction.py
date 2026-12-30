@@ -233,12 +233,16 @@ def test_go_module_package_calls_embedding_and_interface_assertion() -> None:
         e.edge_type == "inherits"
         and e.source_symbol_qualified_name == "Server"
         and e.target_identifier == "core.BaseEngine"
+        and e.target_file_path == "pkg/core/core.go"
+        and e.target_kind == "internal"
         for e in graph.edges
     )
     assert any(
         e.edge_type == "implements"
         and e.source_symbol_qualified_name == "Server"
         and e.target_identifier == "core.Engine"
+        and e.target_file_path == "pkg/core/core.go"
+        and e.target_kind == "internal"
         for e in graph.edges
     )
 
@@ -323,3 +327,44 @@ def test_build_snapshot_dependency_graph_honors_abort_check() -> None:
             parsed_files=_parse_files(files),
             abort_check=_abort_after_one,
         )
+
+
+def test_qualified_external_inherits_does_not_falsely_bind_same_package_symbol() -> None:
+    """Go `http.ResponseWriter` must resolve to external net/http, never same-pkg ResponseWriter."""
+    files = {
+        "response_writer.go": (
+            "go",
+            'package web\n\nimport "net/http"\n\n'
+            "type ResponseWriter interface {\n\tWriteHeader(int)\n}\n\n"
+            "type customWriter struct {\n\thttp.ResponseWriter\n}\n",
+        ),
+        "typed.py": (
+            "python",
+            "import typing as t\n\nT = t.TypeVar('T')\n\nclass Box(t.Generic[T]):\n    pass\n",
+        ),
+    }
+    graph = build_snapshot_dependency_graph(parsed_files=_parse_files(files))
+
+    rw_edge = next(
+        (
+            e
+            for e in graph.edges
+            if e.edge_type == "inherits" and e.source_symbol_qualified_name == "customWriter"
+        ),
+        None,
+    )
+    assert rw_edge is not None
+    assert rw_edge.target_kind == "external"
+    assert rw_edge.target_node_key == "external:go:net/http.ResponseWriter"
+
+    box_edge = next(
+        (
+            e
+            for e in graph.edges
+            if e.edge_type == "inherits" and e.source_symbol_qualified_name == "Box"
+        ),
+        None,
+    )
+    assert box_edge is not None
+    assert box_edge.target_kind == "external"
+    assert box_edge.target_node_key == "external:python:typing.Generic"

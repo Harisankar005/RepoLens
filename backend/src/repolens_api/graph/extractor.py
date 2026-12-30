@@ -127,7 +127,9 @@ class _SnapshotResolver:
                     and sym.signature
                     and (
                         "(Protocol" in sym.signature
+                        or ".Protocol" in sym.signature
                         or "(ABC" in sym.signature
+                        or ".ABC" in sym.signature
                         or ", Protocol" in sym.signature
                     )
                 ):

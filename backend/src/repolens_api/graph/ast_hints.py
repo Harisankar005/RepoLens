@@ -268,10 +268,17 @@ def _extract_python_hints(
                         base_name = _node_text(source_bytes, base_target).strip()
                         if base_name in {"object", "Exception"}:
                             continue
-                        is_iface = base_name.endswith("Protocol") or base_name in {
-                            "Protocol",
-                            "ABC",
-                        }
+                        is_iface = (
+                            base_name.endswith("Protocol")
+                            or base_name
+                            in {
+                                "Protocol",
+                                "ABC",
+                            }
+                            or base_name.endswith(".Protocol")
+                            or base_name.endswith(".ABC")
+                        )
+                        base_mod = base_name.rsplit(".", 1)[0] if "." in base_name else None
                         hints.append(
                             RawDependencyHint(
                                 edge_type="implements" if is_iface else "inherits",
@@ -279,7 +286,7 @@ def _extract_python_hints(
                                 source_language="python",
                                 source_symbol_qname=cls_qname,
                                 target_identifier=base_name,
-                                module_specifier=None,
+                                module_specifier=base_mod,
                                 member_name=base_name.split(".")[-1],
                                 source_start_line=sl,
                                 source_end_line=el,
@@ -482,6 +489,7 @@ def _extract_js_ts_hints(
                                 for target in clause.named_children:
                                     t_txt = _node_text(source_bytes, target).strip().split("<")[0]
                                     if t_txt:
+                                        base_mod = t_txt.rsplit(".", 1)[0] if "." in t_txt else None
                                         hints.append(
                                             RawDependencyHint(
                                                 edge_type="inherits",
@@ -489,7 +497,7 @@ def _extract_js_ts_hints(
                                                 source_language=parsed.language,
                                                 source_symbol_qname=cls_qname,
                                                 target_identifier=t_txt,
-                                                module_specifier=None,
+                                                module_specifier=base_mod,
                                                 member_name=t_txt.split(".")[-1],
                                                 source_start_line=sl,
                                                 source_end_line=el,
@@ -500,6 +508,7 @@ def _extract_js_ts_hints(
                                 for target in clause.named_children:
                                     t_txt = _node_text(source_bytes, target).strip().split("<")[0]
                                     if t_txt:
+                                        base_mod = t_txt.rsplit(".", 1)[0] if "." in t_txt else None
                                         hints.append(
                                             RawDependencyHint(
                                                 edge_type="implements",
@@ -507,7 +516,7 @@ def _extract_js_ts_hints(
                                                 source_language=parsed.language,
                                                 source_symbol_qname=cls_qname,
                                                 target_identifier=t_txt,
-                                                module_specifier=None,
+                                                module_specifier=base_mod,
                                                 member_name=t_txt.split(".")[-1],
                                                 source_start_line=sl,
                                                 source_end_line=el,
@@ -518,6 +527,7 @@ def _extract_js_ts_hints(
                         for target in ch.named_children:
                             t_txt = _node_text(source_bytes, target).strip().split("<")[0]
                             if t_txt:
+                                base_mod = t_txt.rsplit(".", 1)[0] if "." in t_txt else None
                                 hints.append(
                                     RawDependencyHint(
                                         edge_type="inherits",
@@ -525,7 +535,7 @@ def _extract_js_ts_hints(
                                         source_language=parsed.language,
                                         source_symbol_qname=cls_qname,
                                         target_identifier=t_txt,
-                                        module_specifier=None,
+                                        module_specifier=base_mod,
                                         member_name=t_txt.split(".")[-1],
                                         source_start_line=sl,
                                         source_end_line=el,
@@ -722,16 +732,20 @@ def _extract_go_hints(
                             type_child = fd.child_by_field_name("type")
                             if type_child is not None:
                                 emb = _node_text(source_bytes, type_child).strip().lstrip("*")
-                                if emb:
+                                emb_base = emb.split("[", 1)[0].strip()
+                                if emb_base:
+                                    mod_spec = (
+                                        emb_base.rsplit(".", 1)[0] if "." in emb_base else None
+                                    )
                                     hints.append(
                                         RawDependencyHint(
                                             edge_type="inherits",
                                             source_file_path=file_path,
                                             source_language="go",
                                             source_symbol_qname=struct_name,
-                                            target_identifier=emb,
-                                            module_specifier=None,
-                                            member_name=emb.split(".")[-1],
+                                            target_identifier=emb_base,
+                                            module_specifier=mod_spec,
+                                            member_name=emb_base.split(".")[-1],
                                             source_start_line=sl,
                                             source_end_line=el,
                                             evidence_excerpt=exc,
@@ -750,11 +764,12 @@ def _extract_go_hints(
                 and type_n is not None
                 and val_n is not None
             ):
-                iface_name = _node_text(source_bytes, type_n).strip()
+                iface_name = _node_text(source_bytes, type_n).strip().split("[", 1)[0].strip()
                 val_txt = _node_text(source_bytes, val_n).strip()
                 impl_name = val_txt.split(")")[0].replace("(", "").lstrip("*& ").strip()
                 if iface_name and impl_name:
                     sl, el = compute_line_span(source_bytes, node.start_byte, node.end_byte)
+                    mod_spec = iface_name.rsplit(".", 1)[0] if "." in iface_name else None
                     hints.append(
                         RawDependencyHint(
                             edge_type="implements",
@@ -762,7 +777,7 @@ def _extract_go_hints(
                             source_language="go",
                             source_symbol_qname=impl_name,
                             target_identifier=iface_name,
-                            module_specifier=None,
+                            module_specifier=mod_spec,
                             member_name=iface_name.split(".")[-1],
                             source_start_line=sl,
                             source_end_line=el,

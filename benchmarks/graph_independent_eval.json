@@ -1,0 +1,83 @@
+{
+  "version": "1.0.0",
+  "description": "Independent polyglot dependency-extraction evaluation fixture covering all 5 supported languages (Python, JavaScript, TypeScript, TSX, Go), all 4 edge types (imports, calls, inherits, implements), and all 4 resolution statuses (resolved_internal, resolved_external, ambiguous, unresolved).",
+  "annotator_type": "ai_agent",
+  "independent_human_verified": false,
+  "go_module_path": "github.com/repolens/independent-eval",
+  "files": {
+    "py/__init__.py": { "language": "python", "content": "" },
+    "py/iface.py": {
+      "language": "python",
+      "content": "import typing as t\n\nclass Cache(t.Protocol):\n    def get(self, key: str) -> str:\n        pass\n\nclass StoreA:\n    def save(self, val: str) -> None:\n        pass\n"
+    },
+    "py/alt.py": {
+      "language": "python",
+      "content": "class StoreB:\n    def save(self, val: str) -> None:\n        pass\n"
+    },
+    "py/service.py": {
+      "language": "python",
+      "content": "import hashlib\nfrom .iface import Cache\nfrom . import missing_helper\n\nclass RedisCache(Cache):\n    def get(self, key: str) -> str:\n        return hashlib.sha256(key.encode()).hexdigest()\n\n    def persist(self, store) -> None:\n        store.save('item')\n"
+    },
+    "js/math.js": {
+      "language": "javascript",
+      "content": "export function add(a, b) {\n  return a + b;\n}\n"
+    },
+    "js/app.js": {
+      "language": "javascript",
+      "content": "const path = require('path');\nimport { add } from './math';\n\nexport function runCalc(x) {\n  path.basename('a/b');\n  return add(x, 1);\n}\n"
+    },
+    "ts/contracts.ts": {
+      "language": "typescript",
+      "content": "export interface Renderer {\n  render(text: string): string;\n}\nexport class BaseWidget {\n  mount(): void {}\n}\n"
+    },
+    "ts/other.ts": {
+      "language": "typescript",
+      "content": "export class AltWidget {\n  render(text: string): string {\n    return text;\n  }\n}\n"
+    },
+    "tsx/Button.tsx": {
+      "language": "tsx",
+      "content": "import React from 'react';\nimport { BaseWidget, Renderer } from '../ts/contracts';\nimport { missingUtil } from '../ts/nope';\n\nexport class PrimaryButton extends BaseWidget implements Renderer {\n  render(text: string): string {\n    this.mount();\n    return React.createElement('button', null, text);\n  }\n}\n\nexport function triggerRender(widget: any): string {\n  return widget.render('ok');\n}\n"
+    },
+    "go/net/client.go": {
+      "language": "go",
+      "content": "package net\n\ntype Transport interface {\n\tSend(msg string) error\n}\n\ntype BaseTransport struct{}\n\nfunc Dial() {}\n"
+    },
+    "go/cmd/app.go": {
+      "language": "go",
+      "content": "package cmd\n\nimport (\n\t\"net/http\"\n\t\"github.com/repolens/independent-eval/go/net\"\n)\n\ntype HttpTransport struct {\n\t*net.BaseTransport\n}\n\nvar _ net.Transport = (*HttpTransport)(nil)\nvar _ http.RoundTripper = (*HttpTransport)(nil)\n\nfunc (h *HttpTransport) Send(msg string) error {\n\tnet.Dial()\n\treturn h.Close()\n}\n\nfunc (h *HttpTransport) Close() error {\n\treturn nil\n}\n"
+    }
+  },
+  "expected_edges": [
+    { "edge_type": "imports", "source_node_key": "file:py/iface.py", "target_node_key": "external:python:typing", "target_kind": "external", "resolution_status": "resolved_external" },
+    { "edge_type": "implements", "source_node_key": "symbol:py/iface.py#Cache", "target_node_key": "external:python:typing.Protocol", "target_kind": "external", "resolution_status": "resolved_external" },
+    { "edge_type": "imports", "source_node_key": "file:py/service.py", "target_node_key": "external:python:hashlib", "target_kind": "external", "resolution_status": "resolved_external" },
+    { "edge_type": "imports", "source_node_key": "file:py/service.py", "target_node_key": "file:py/iface.py", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "imports", "source_node_key": "file:py/service.py", "target_node_key": "unresolved:python:.missing_helper", "target_kind": "unresolved", "resolution_status": "unresolved" },
+    { "edge_type": "implements", "source_node_key": "symbol:py/service.py#RedisCache", "target_node_key": "symbol:py/iface.py#Cache", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "calls", "source_node_key": "symbol:py/service.py#RedisCache.get", "target_node_key": "external:python:hashlib.sha256", "target_kind": "external", "resolution_status": "resolved_external" },
+    { "edge_type": "calls", "source_node_key": "symbol:py/service.py#RedisCache.get", "target_node_key": "unresolved:python:key.encode", "target_kind": "unresolved", "resolution_status": "unresolved" },
+    { "edge_type": "calls", "source_node_key": "symbol:py/service.py#RedisCache.persist", "target_node_key": "unresolved:python:store.save", "target_kind": "unresolved", "resolution_status": "ambiguous" },
+
+    { "edge_type": "imports", "source_node_key": "file:js/app.js", "target_node_key": "external:javascript:path", "target_kind": "external", "resolution_status": "resolved_external" },
+    { "edge_type": "imports", "source_node_key": "file:js/app.js", "target_node_key": "file:js/math.js", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "calls", "source_node_key": "symbol:js/app.js#runCalc", "target_node_key": "symbol:js/math.js#add", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "calls", "source_node_key": "symbol:js/app.js#runCalc", "target_node_key": "unresolved:javascript:path.basename", "target_kind": "unresolved", "resolution_status": "unresolved" },
+
+    { "edge_type": "imports", "source_node_key": "file:tsx/Button.tsx", "target_node_key": "external:tsx:react", "target_kind": "external", "resolution_status": "resolved_external" },
+    { "edge_type": "imports", "source_node_key": "file:tsx/Button.tsx", "target_node_key": "file:ts/contracts.ts", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "imports", "source_node_key": "file:tsx/Button.tsx", "target_node_key": "unresolved:tsx:../ts/nope", "target_kind": "unresolved", "resolution_status": "unresolved" },
+    { "edge_type": "inherits", "source_node_key": "symbol:tsx/Button.tsx#PrimaryButton", "target_node_key": "symbol:ts/contracts.ts#BaseWidget", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "implements", "source_node_key": "symbol:tsx/Button.tsx#PrimaryButton", "target_node_key": "symbol:ts/contracts.ts#Renderer", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "calls", "source_node_key": "symbol:tsx/Button.tsx#PrimaryButton.render", "target_node_key": "symbol:ts/contracts.ts#BaseWidget.mount", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "calls", "source_node_key": "symbol:tsx/Button.tsx#PrimaryButton.render", "target_node_key": "external:tsx:react.createElement", "target_kind": "external", "resolution_status": "resolved_external" },
+    { "edge_type": "calls", "source_node_key": "symbol:tsx/Button.tsx#triggerRender", "target_node_key": "unresolved:tsx:widget.render", "target_kind": "unresolved", "resolution_status": "ambiguous" },
+
+    { "edge_type": "imports", "source_node_key": "file:go/cmd/app.go", "target_node_key": "external:go:net/http", "target_kind": "external", "resolution_status": "resolved_external" },
+    { "edge_type": "imports", "source_node_key": "file:go/cmd/app.go", "target_node_key": "file:go/net/client.go", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "inherits", "source_node_key": "symbol:go/cmd/app.go#HttpTransport", "target_node_key": "symbol:go/net/client.go#BaseTransport", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "implements", "source_node_key": "symbol:go/cmd/app.go#HttpTransport", "target_node_key": "symbol:go/net/client.go#Transport", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "implements", "source_node_key": "symbol:go/cmd/app.go#HttpTransport", "target_node_key": "external:go:net/http.RoundTripper", "target_kind": "external", "resolution_status": "resolved_external" },
+    { "edge_type": "calls", "source_node_key": "symbol:go/cmd/app.go#HttpTransport.Send", "target_node_key": "symbol:go/net/client.go#Dial", "target_kind": "internal", "resolution_status": "resolved_internal" },
+    { "edge_type": "calls", "source_node_key": "symbol:go/cmd/app.go#HttpTransport.Send", "target_node_key": "symbol:go/cmd/app.go#HttpTransport.Close", "target_kind": "internal", "resolution_status": "resolved_internal" }
+  ]
+}
