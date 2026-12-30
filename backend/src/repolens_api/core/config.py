@@ -22,8 +22,8 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "RepoLens"
-    version: str = "0.2.0"
-    phase: str = "phase-2-repository-indexing"
+    version: str = "0.3.0"
+    phase: str = "phase-3-hybrid-retrieval-rag"
     env: Literal["development", "staging", "production", "test"] = "development"
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"

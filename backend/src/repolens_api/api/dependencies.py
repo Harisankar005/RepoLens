@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from fastapi import Depends, Request
 
+from repolens_api.ai.embeddings import EmbeddingProvider, build_embedding_provider
 from repolens_api.core.config import Settings, get_settings
 from repolens_api.db.session import Database
+from repolens_api.rag.generator import GenerationProvider, build_generation_provider
 from repolens_api.worker.queue import RedisJobQueue
 
 
@@ -37,3 +39,27 @@ def get_job_queue(
         )
         request.app.state.job_queue = queue
     return queue
+
+
+def get_embedding_provider(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> EmbeddingProvider:
+    """Return a cached EmbeddingProvider bound to app.state or construct from Settings."""
+    provider: EmbeddingProvider | None = getattr(request.app.state, "embedding_provider", None)
+    if provider is None:
+        provider = build_embedding_provider(settings)
+        request.app.state.embedding_provider = provider
+    return provider
+
+
+def get_generation_provider(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> GenerationProvider:
+    """Return a cached GenerationProvider bound to app.state or construct from Settings."""
+    provider: GenerationProvider | None = getattr(request.app.state, "generation_provider", None)
+    if provider is None:
+        provider = build_generation_provider(settings)
+        request.app.state.generation_provider = provider
+    return provider
