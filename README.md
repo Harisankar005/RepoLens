@@ -14,7 +14,7 @@ RepoLens is a local-first codebase intelligence platform that clones public GitH
   - Prompt-injection-resistant evidence framing (`<untrusted_repository_evidence>`).
   - Server-side verification of every citation against chunk identity, repository, snapshot commit SHA, file path, symbol, and source line range, plus bounded 1-pass repair and `insufficient_evidence` abstention.
   - Interactive React dashboard for embedding readiness, dense/lexical/hybrid search, streaming Q&A, clickable inline citations, line-highlighted source viewer, and immutable GitHub links.
-- **Reproducible Evaluation & Benchmarks**: 69-question multi-repo dataset (`benchmarks/eval_dataset.json`: 21 `dev` + 48 `held_out`) and automated retrieval/RAG/deduplication harness (`benchmarks/run_phase3_benchmark.py`).
+- **Reproducible Evaluation & Benchmarks**: 69-question multi-repo dataset (`benchmarks/eval_dataset.json`: 21 `dev` + 48 `held_out`), 30-question balanced answerability dataset (`benchmarks/answerability_eval.json`), automated offline retrieval/RAG harness (`benchmarks/run_phase3_benchmark.py`), live Gemini end-to-end suite (`benchmarks/run_live_gemini_verification.py`), and manual semantic citation audit (`benchmarks/manual_citation_review.json`).
 
 ## Selected Models & Configuration
 
@@ -23,7 +23,7 @@ RepoLens is a local-first codebase intelligence platform that clones public GitH
 | `REPOLENS_EMBEDDING_PROVIDER` | `gemini` | `gemini` (live API) or `deterministic_test` (offline CI/eval) |
 | `REPOLENS_EMBEDDING_MODEL` | `gemini-embedding-001` | Embedding model (`gemini-embedding-001` or `gemini-embedding-2`) |
 | `REPOLENS_EMBEDDING_DIMENSIONS` | `1536` | Explicit vector dimension (with L2 normalization `< 3072`) |
-| `REPOLENS_GEMINI_GENERATION_MODEL` | `gemini-helium` | Generation model via `aio.interactions.create(..., store=False)` |
+| `REPOLENS_GEMINI_GENERATION_MODEL` | `gemini-helium` | Generation model via `aio.interactions.create(..., store=False)` (`gemini-3.5-flash-lite` also supported) |
 | `REPOLENS_RAG_RRF_K` | `60` | Reciprocal Rank Fusion smoothing constant |
 | `REPOLENS_EMBEDDING_MAX_REQUESTS_PER_JOB` | `500` | Safety cap preventing runaway API requests |
 | `REPOLENS_EMBEDDING_MAX_ESTIMATED_COST_USD_PER_JOB` | `1.0` | Safety cap on estimated per-job embedding spend |
@@ -77,6 +77,9 @@ cd tests/e2e && npx playwright test
 
 # Reproducible Phase 3 Retrieval, RAG & Embedding Deduplication Benchmarks (offline double)
 python benchmarks/run_phase3_benchmark.py --dataset benchmarks/eval_dataset.json
+
+# Live Gemini Verification (pallets/itsdangerous, requires GEMINI_API_KEY in .env)
+python benchmarks/run_live_gemini_verification.py --generation-model gemini-3.5-flash-lite
 ```
 
 See [benchmarks/README.md](benchmarks/README.md) for the evaluation methodology and measured results, and [ARCHITECTURE.md](ARCHITECTURE.md) for ADRs, prompt-injection defenses, privacy disclosures, and known limitations.

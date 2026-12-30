@@ -31,7 +31,7 @@ Each phase is built strictly incrementally and verified against real running ser
 - [x] Citation-backed RAG (`GeminiGenerationProvider` on `aio.interactions.create`), prompt-injection isolation (`<untrusted_repository_evidence>`), server-side span verification, bounded repair/abstention, and SSE streaming Q&A
 - [x] Versioned retrieval & Q&A endpoints (`/embed`, `/embedding-status`, `/embedding-jobs/{job_id}`, `/search`, `/ask`, `/ask/stream`, `/chunks/{chunk_id}`)
 - [x] Interactive Search, Streaming Q&A, clickable citations, line-highlighted source viewer, and immutable GitHub links
-- [x] 69-question verified evaluation dataset (`dev` + `held_out`), reproducible retrieval/RAG benchmark harness, unit/integration/E2E coverage
+- [x] 69-question verified evaluation dataset (`dev` + `held_out`), 30-question balanced answerability dataset, two-stage lexical CTE performance optimization, live Gemini end-to-end verification + manual citation audit, and full unit/integration/E2E coverage
 
 ## Phase 4: Code Intelligence Graph & Impact Analysis (Next)
 

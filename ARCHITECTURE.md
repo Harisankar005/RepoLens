@@ -71,8 +71,14 @@ Retrieved repository source code, comments, and documentation are treated strict
 - **External AI Data Egress**: When `REPOLENS_EMBEDDING_PROVIDER=gemini` (default live provider) and `GEMINI_API_KEY` is configured, indexed code chunks and user questions are transmitted to Google Gemini APIs (`embed_content` and `aio.interactions.create(..., store=False)`). Offline evaluation and CI use `deterministic_test` with zero external network egress.
 - **Secret Hygiene**: `GEMINI_API_KEY` and `GITHUB_TOKEN` use `SecretStr` and `sanitize_error_message` scrubs query parameters and bearer/API tokens from all persisted job errors, logs, and HTTP responses.
 
+### ADR-013: Pre-Generation Sufficiency Gate, Buffered SSE Verification & Two-Stage Lexical CTE (Phase 3 Remediation)
+
+- **Decision**: Enforce pre-generation evidence sufficiency checks (`rag/sufficiency.py`) and claim-level citation alignment (`_assess_claim_citations`) before emitting verified answers; buffer provider SSE tokens server-side in `ask_stream()` until `_verify_or_repair` passes so unverified or rejected text never streams as final UI output; refactor `lexical_search_chunks` into a two-stage materialized CTE limiting `word_similarity` (`left(source_text, 1200)`) and symbol checks to `GREATEST(limit * 4, 120)` pre-ranked candidates while keeping strict `snapshot_id` isolation.
+- **Consequences**: Held-out unanswerable abstention recall rose from `0/3` to `3/3` (`100%` offline & `10/10` on live Gemini balanced evaluation including misleading premises), lexical/hybrid p95 latency improved `3.65x`–`4.20x` (`2.33 s` -> `638 ms` hybrid p95; `2.27 s` -> `540 ms` lexical p95), and live Gemini error handling accurately separates `_interactions_errors` auth (`401`), unavailable model (`502`), and transient timeouts/rate limits.
+
 ## Known Limitations
 
-1. Live Gemini semantic answer quality and real-world API billing/latency remain unverified until executed with an authorized `GEMINI_API_KEY` (`is_live_gemini: false` in offline benchmark artifacts).
-2. Dependency-graph traversal (Phase 4) and webhook incremental Git diffs (Phase 5) are intentionally out of scope for Phase 3.
-3. Lexical GIN trigram queries on large TypeScript monorepos (`zod`: 7,393 chunks) exhibit p95 latency ~2.23–2.35s locally due to broad wildcard substring matching in `pg_trgm` alongside `tsvector`.
+1. Live Gemini verification succeeded on `pallets/itsdangerous` (`gemini-embedding-001` `1536d`, `gemini-3.5-flash-lite` 20/20 balanced Q&A + 4/4 SSE streams, and single-query `gemini-helium`), while the 69-question multi-repo offline suite (`benchmarks/run_phase3_benchmark.py`) remains `deterministic_test` to avoid large paid embedding charges across 11,806 chunks (`human_verified_semantic_correctness: false`).
+2. Free-tier `GEMINI_API_KEY` accounts enforce strict token-per-minute limits on `gemini-embedding-001` (`~30k` TPM) and experience intermittent `503 UNAVAILABLE` / high-demand latency spikes (`>20–45 s`) on `gemini-helium`; `gemini-3.5-flash-lite` provides lower free-tier latency while preserving Interactions API compatibility.
+3. Dependency-graph traversal (Phase 4) and webhook incremental Git diffs (Phase 5) are intentionally out of scope for Phase 3.
+4. Broad multi-term `OR` `tsvector` GIN postings on large TypeScript monorepos (`colinhacks/zod`, `7,393` chunks) still produce `~540 ms`–`638 ms` p95 lexical/hybrid tail latency (down from `~2.27 s`–`2.33 s`), compared with `~105 ms` p95 for dense HNSW alone.
