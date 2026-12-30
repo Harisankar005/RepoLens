@@ -1,0 +1,999 @@
+{
+  "dataset_version": "1.0.0",
+  "description": "Manually verified Phase 3 retrieval and RAG evaluation dataset across three pinned open-source repositories (Go, Python, TypeScript). Split into development queries (21) for tuning/debugging and held-out evaluation queries (48) never tuned against.",
+  "repositories": [
+    {
+      "name": "gin-gonic/gin",
+      "repo_url": "https://github.com/gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "language": "go"
+    },
+    {
+      "name": "pallets/click",
+      "repo_url": "https://github.com/pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "language": "python"
+    },
+    {
+      "name": "colinhacks/zod",
+      "repo_url": "https://github.com/colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "language": "typescript"
+    }
+  ],
+  "questions": [
+    {
+      "id": "gin-dev-01",
+      "split": "dev",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "symbol_lookup",
+      "question": "Where is the BasicAuth middleware helper defined and which underlying function does it delegate to?",
+      "ground_truth_spans": [
+        {"file_path": "auth.go", "start_line": 76, "end_line": 78, "relevance": 2},
+        {"file_path": "auth.go", "start_line": 52, "end_line": 72, "relevance": 1}
+      ],
+      "relevant_symbols": ["BasicAuth", "BasicAuthForRealm"],
+      "expected_answer_points": ["Defined in auth.go", "BasicAuth delegates to BasicAuthForRealm with an empty realm string"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-dev-02",
+      "split": "dev",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "implementation_location",
+      "question": "Where does Gin implement HTTP request pooling and dispatch via ServeHTTP on Engine?",
+      "ground_truth_spans": [
+        {"file_path": "gin.go", "start_line": 770, "end_line": 783, "relevance": 2}
+      ],
+      "relevant_symbols": ["Engine.ServeHTTP"],
+      "expected_answer_points": ["Defined in gin.go on Engine.ServeHTTP", "Acquires Context from engine.pool, resets writermem and Request, invokes handleHTTPRequest, returns Context to pool"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-dev-03",
+      "split": "dev",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "behavioral_explanation",
+      "question": "How does Context.AbortWithStatusJSON stop middleware execution and write the HTTP response?",
+      "ground_truth_spans": [
+        {"file_path": "context.go", "start_line": 240, "end_line": 243, "relevance": 2}
+      ],
+      "relevant_symbols": ["Context.AbortWithStatusJSON"],
+      "expected_answer_points": ["Calls c.Abort() to stop pending handlers", "Calls c.JSON(code, jsonObj) to write status code and JSON body"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-dev-04",
+      "split": "dev",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "cross_file_relationship",
+      "question": "How does Context.BindJSON interact with binding.JSON and decodeJSON to parse request bodies?",
+      "ground_truth_spans": [
+        {"file_path": "context.go", "start_line": 785, "end_line": 787, "relevance": 2},
+        {"file_path": "binding/json.go", "start_line": 35, "end_line": 58, "relevance": 2}
+      ],
+      "relevant_symbols": ["Context.BindJSON", "jsonBinding.Bind", "decodeJSON"],
+      "expected_answer_points": ["Context.BindJSON calls MustBindWith with binding.JSON", "jsonBinding.Bind passes req.Body to decodeJSON"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-dev-05",
+      "split": "dev",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "configuration_validation",
+      "question": "How does SetMode validate and store the active Gin running mode in mode.go?",
+      "ground_truth_spans": [
+        {"file_path": "mode.go", "start_line": 59, "end_line": 81, "relevance": 2},
+        {"file_path": "mode.go", "start_line": 101, "end_line": 103, "relevance": 1}
+      ],
+      "relevant_symbols": ["SetMode", "Mode"],
+      "expected_answer_points": ["Defaults empty value to DebugMode", "Panics on unknown modes and updates atomic modeName"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-dev-06",
+      "split": "dev",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "error_handling",
+      "question": "What happens when nil is passed to Context.Error and how are non-*Error errors wrapped?",
+      "ground_truth_spans": [
+        {"file_path": "context.go", "start_line": 262, "end_line": 277, "relevance": 2}
+      ],
+      "relevant_symbols": ["Context.Error"],
+      "expected_answer_points": ["Panics with err is nil when err == nil", "Wraps non-*Error values into &Error with ErrorTypePrivate and appends to c.Errors"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-dev-07",
+      "split": "dev",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "unanswerable",
+      "question": "How does Gin store distributed rate-limit counters in PostgreSQL pgvector tables?",
+      "ground_truth_spans": [],
+      "relevant_symbols": [],
+      "expected_answer_points": ["Abstain due to insufficient evidence; Gin does not contain PostgreSQL pgvector rate-limiting"],
+      "should_abstain": true
+    },
+    {
+      "id": "gin-eval-01",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "symbol_lookup",
+      "question": "Where is Params.ByName implemented and how does it retrieve a route parameter by key?",
+      "ground_truth_spans": [
+        {"file_path": "tree.go", "start_line": 29, "end_line": 43, "relevance": 2}
+      ],
+      "relevant_symbols": ["Params.ByName", "Params.Get"],
+      "expected_answer_points": ["Defined in tree.go", "ByName calls ps.Get(name) and returns the string value"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-02",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "symbol_lookup",
+      "question": "Where is SecureJSON.Render defined and how is JSON rendered in render/json.go?",
+      "ground_truth_spans": [
+        {"file_path": "render/json.go", "start_line": 95, "end_line": 110, "relevance": 2},
+        {"file_path": "render/json.go", "start_line": 30, "end_line": 33, "relevance": 1}
+      ],
+      "relevant_symbols": ["SecureJSON", "SecureJSON.Render"],
+      "expected_answer_points": ["Defined in render/json.go", "Writes JSON content type and renders SecureJSON payload"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-03",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "symbol_lookup",
+      "question": "Where are DisableBindValidation and EnableJsonDecoderDisallowUnknownFields defined?",
+      "ground_truth_spans": [
+        {"file_path": "mode.go", "start_line": 84, "end_line": 98, "relevance": 2}
+      ],
+      "relevant_symbols": ["DisableBindValidation", "EnableJsonDecoderDisallowUnknownFields"],
+      "expected_answer_points": ["Defined in mode.go", "DisableBindValidation sets binding.Validator = nil and EnableJsonDecoderDisallowUnknownFields sets binding.EnableDecoderDisallowUnknownFields = true"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-04",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "implementation_location",
+      "question": "Where does RouterGroup attach route handlers onto the underlying Engine radix tree?",
+      "ground_truth_spans": [
+        {"file_path": "routergroup.go", "start_line": 110, "end_line": 115, "relevance": 2},
+        {"file_path": "routergroup.go", "start_line": 291, "end_line": 293, "relevance": 1}
+      ],
+      "relevant_symbols": ["RouterGroup.handle", "RouterGroup.calculateAbsolutePath"],
+      "expected_answer_points": ["RouterGroup.handle in routergroup.go computes absolutePath, combines handlers, and calls group.engine.addRoute"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-05",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "implementation_location",
+      "question": "Where is LoggerWithConfig implemented for configurable request logging middleware?",
+      "ground_truth_spans": [
+        {"file_path": "logger.go", "start_line": 287, "end_line": 356, "relevance": 2},
+        {"file_path": "logger.go", "start_line": 40, "end_line": 60, "relevance": 1}
+      ],
+      "relevant_symbols": ["LoggerWithConfig", "LoggerConfig"],
+      "expected_answer_points": ["Implemented in logger.go", "Reads Formatter, Output, and SkipPaths/Skip from LoggerConfig"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-06",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "implementation_location",
+      "question": "Where does Gin construct the preconfigured Engine in Default() versus New()?",
+      "ground_truth_spans": [
+        {"file_path": "gin.go", "start_line": 251, "end_line": 291, "relevance": 2}
+      ],
+      "relevant_symbols": ["New", "Default"],
+      "expected_answer_points": ["New and Default are defined in gin.go", "Default creates New and attaches Logger and Recovery middleware"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-07",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "behavioral_explanation",
+      "question": "How does node.incrementChildPrio reorder radix tree children and rebuild node.indices?",
+      "ground_truth_spans": [
+        {"file_path": "tree.go", "start_line": 111, "end_line": 131, "relevance": 2}
+      ],
+      "relevant_symbols": ["node.incrementChildPrio"],
+      "expected_answer_points": ["Increments priority of child at pos", "Swaps higher-priority child leftward and updates n.indices string slice"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-08",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "behavioral_explanation",
+      "question": "How does Engine.handleHTTPRequest normalize the request path and fall back to trailing slash or fixed path redirects?",
+      "ground_truth_spans": [
+        {"file_path": "gin.go", "start_line": 798, "end_line": 844, "relevance": 2}
+      ],
+      "relevant_symbols": ["Engine.handleHTTPRequest"],
+      "expected_answer_points": ["Selects EscapedPath, RawPath, or URL.Path, applies cleanPath when RemoveExtraSlash is set", "Checks value.tsr with RedirectTrailingSlash and RedirectFixedPath when handlers are nil"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-09",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "behavioral_explanation",
+      "question": "How does Context.Copy create a goroutine-safe copy of an HTTP request context?",
+      "ground_truth_spans": [
+        {"file_path": "context.go", "start_line": 126, "end_line": 152, "relevance": 2}
+      ],
+      "relevant_symbols": ["Context.Copy"],
+      "expected_answer_points": ["Copies struct fields in context.go with writermem initialized from cp.writermem, index aborted, handlers nil, and copied Keys/Params"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-10",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "cross_file_relationship",
+      "question": "How do Context.Param and tree.Params.ByName work together when reading named URL path parameters?",
+      "ground_truth_spans": [
+        {"file_path": "context.go", "start_line": 509, "end_line": 511, "relevance": 2},
+        {"file_path": "tree.go", "start_line": 29, "end_line": 43, "relevance": 2}
+      ],
+      "relevant_symbols": ["Context.Param", "Params.ByName", "Params.Get"],
+      "expected_answer_points": ["Context.Param delegates to c.Params.ByName(key)", "Params.ByName in tree.go calls ps.Get(name)"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-11",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "cross_file_relationship",
+      "question": "How does Context.ShouldBindJSON invoke default JSON decoding and struct validation across context and binding packages?",
+      "ground_truth_spans": [
+        {"file_path": "context.go", "start_line": 887, "end_line": 889, "relevance": 2},
+        {"file_path": "binding/json.go", "start_line": 35, "end_line": 58, "relevance": 2},
+        {"file_path": "binding/binding.go", "start_line": 122, "end_line": 127, "relevance": 1}
+      ],
+      "relevant_symbols": ["Context.ShouldBindJSON", "jsonBinding.Bind", "decodeJSON", "validate"],
+      "expected_answer_points": ["Context.ShouldBindJSON uses binding.JSON", "binding/json.go calls decodeJSON which runs binding.validate when Validator is set"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-12",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "configuration_validation",
+      "question": "How does binding.Default choose the right Binding implementation based on HTTP method and Content-Type?",
+      "ground_truth_spans": [
+        {"file_path": "binding/binding.go", "start_line": 95, "end_line": 120, "relevance": 2}
+      ],
+      "relevant_symbols": ["Default"],
+      "expected_answer_points": ["Defined in binding/binding.go", "Returns Form for http.MethodGet and matches Content-Type constants such as MIMEJSON, MIMEXML, MIMEPROTOBUF"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-13",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "configuration_validation",
+      "question": "How does RouterGroup.Handle validate the httpMethod string before registering a route?",
+      "ground_truth_spans": [
+        {"file_path": "routergroup.go", "start_line": 129, "end_line": 145, "relevance": 2}
+      ],
+      "relevant_symbols": ["RouterGroup.Handle"],
+      "expected_answer_points": ["Checks regEnLetter regex matching uppercase ASCII letters", "Panics if httpMethod is not valid"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-14",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "error_handling",
+      "question": "How does CustomRecoveryWithWriter catch panics, redact sensitive headers, and invoke the recovery handler?",
+      "ground_truth_spans": [
+        {"file_path": "recovery.go", "start_line": 54, "end_line": 126, "relevance": 2}
+      ],
+      "relevant_symbols": ["CustomRecoveryWithWriter", "secureRequestDump", "defaultHandleRecovery"],
+      "expected_answer_points": ["Uses defer recover() inside returned HandlerFunc", "Calls secureRequestDump to obfuscate Authorization headers and executes handle or defaultHandleRecovery"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-15",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "error_handling",
+      "question": "How does Error.JSON serialize error details and optional Meta fields into JSON output?",
+      "ground_truth_spans": [
+        {"file_path": "errors.go", "start_line": 55, "end_line": 79, "relevance": 2}
+      ],
+      "relevant_symbols": ["Error.JSON", "Error.MarshalJSON"],
+      "expected_answer_points": ["Populates H{\"error\": msg.Err.Error()}", "Adds \"meta\": msg.Meta when msg.Meta is non-nil"],
+      "should_abstain": false
+    },
+    {
+      "id": "gin-eval-16",
+      "split": "held_out",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "category": "unanswerable",
+      "question": "Which gRPC protobuf health-check server implementation is bundled inside gin-gonic/gin?",
+      "ground_truth_spans": [],
+      "relevant_symbols": [],
+      "expected_answer_points": ["Abstain due to insufficient evidence; Gin is an HTTP web framework without a bundled gRPC health server"],
+      "should_abstain": true
+    },
+    {
+      "id": "click-dev-01",
+      "split": "dev",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "symbol_lookup",
+      "question": "Where is the pass_context decorator defined in Click?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/decorators.py", "start_line": 24, "end_line": 32, "relevance": 2}
+      ],
+      "relevant_symbols": ["pass_context"],
+      "expected_answer_points": ["Defined in src/click/decorators.py", "Marks callback to receive the active Context as first argument"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-dev-02",
+      "split": "dev",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "implementation_location",
+      "question": "Where is CliRunner.invoke implemented to execute Click commands in tests?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/testing.py", "start_line": 625, "end_line": 782, "relevance": 2}
+      ],
+      "relevant_symbols": ["CliRunner.invoke"],
+      "expected_answer_points": ["Defined on CliRunner in src/click/testing.py", "Wraps cli.main in self.isolation and returns Result"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-dev-03",
+      "split": "dev",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "behavioral_explanation",
+      "question": "How does Command.make_context initialize a Context and trigger argument parsing?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/core.py", "start_line": 1350, "end_line": 1380, "relevance": 2}
+      ],
+      "relevant_symbols": ["Command.make_context"],
+      "expected_answer_points": ["Merges self.context_settings defaults into extra", "Instantiates self.context_class and runs self.parse_args(ctx, args) inside ctx.scope(cleanup=False)"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-dev-04",
+      "split": "dev",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "cross_file_relationship",
+      "question": "How does decorators.command connect decorator options to the Command class in click/core.py?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/decorators.py", "start_line": 164, "end_line": 210, "relevance": 2},
+        {"file_path": "src/click/core.py", "start_line": 1350, "end_line": 1380, "relevance": 1}
+      ],
+      "relevant_symbols": ["command", "Command"],
+      "expected_answer_points": ["decorators.py defines command() wrapping a callable into a Command (or custom cls) instance"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-dev-05",
+      "split": "dev",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "configuration_validation",
+      "question": "How does Choice.convert normalize values when case_sensitive is disabled?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/types.py", "start_line": 370, "end_line": 406, "relevance": 1},
+        {"file_path": "src/click/types.py", "start_line": 436, "end_line": 458, "relevance": 2}
+      ],
+      "relevant_symbols": ["Choice._normalized_mapping", "Choice.normalize_choice", "Choice.convert"],
+      "expected_answer_points": ["In src/click/types.py, Choice uses _normalized_mapping and normalize_choice with casefold when case_sensitive is False"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-dev-06",
+      "split": "dev",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "error_handling",
+      "question": "How does ClickException format and display error messages with exit_code?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/exceptions.py", "start_line": 35, "end_line": 65, "relevance": 2}
+      ],
+      "relevant_symbols": ["ClickException"],
+      "expected_answer_points": ["Sets exit_code = 1 in src/click/exceptions.py", "Provides format_message and show() writing Error: message to stderr"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-dev-07",
+      "split": "dev",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "unanswerable",
+      "question": "How does Click schedule background Celery beat periodic tasks using Redis?",
+      "ground_truth_spans": [],
+      "relevant_symbols": [],
+      "expected_answer_points": ["Abstain due to insufficient evidence; Click does not schedule Celery or Redis background tasks"],
+      "should_abstain": true
+    },
+    {
+      "id": "click-eval-01",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "symbol_lookup",
+      "question": "Where is ParameterSource defined to distinguish CLI, environment, and default parameter origins?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/core.py", "start_line": 200, "end_line": 236, "relevance": 2}
+      ],
+      "relevant_symbols": ["ParameterSource"],
+      "expected_answer_points": ["IntEnum ParameterSource defined in src/click/core.py"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-02",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "symbol_lookup",
+      "question": "Where are BashComplete, ZshComplete, and FishComplete shell completion backends defined?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/shell_completion.py", "start_line": 388, "end_line": 513, "relevance": 2}
+      ],
+      "relevant_symbols": ["BashComplete", "ZshComplete", "FishComplete"],
+      "expected_answer_points": ["Defined in src/click/shell_completion.py extending ShellComplete"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-03",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "symbol_lookup",
+      "question": "Where is _make_default_short_help implemented for truncating command help descriptions?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/utils.py", "start_line": 55, "end_line": 93, "relevance": 2}
+      ],
+      "relevant_symbols": ["_make_default_short_help"],
+      "expected_answer_points": ["Defined in src/click/utils.py with max_length defaulting to 45"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-04",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "implementation_location",
+      "question": "Where is make_pass_decorator implemented to inject custom context objects into callbacks?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/decorators.py", "start_line": 47, "end_line": 93, "relevance": 2}
+      ],
+      "relevant_symbols": ["make_pass_decorator"],
+      "expected_answer_points": ["Defined in src/click/decorators.py", "Looks up object_type on active Context via find_object or ensure_object"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-05",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "implementation_location",
+      "question": "Where does Click define _LazyFile and how does it defer opening files until accessed?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/utils.py", "start_line": 96, "end_line": 175, "relevance": 2}
+      ],
+      "relevant_symbols": ["_LazyFile", "_LazyFile.open", "_LazyFile.close_intelligently"],
+      "expected_answer_points": ["Defined in src/click/utils.py", "Defers opening via open() on __getattr__ and closes only if opened unless should_close is False"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-06",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "implementation_location",
+      "question": "Where is ProgressBar ETA and progress iteration implemented in Click?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/_termui_impl.py", "start_line": 43, "end_line": 199, "relevance": 2}
+      ],
+      "relevant_symbols": ["ProgressBar", "ProgressBar.eta", "ProgressBar.format_eta"],
+      "expected_answer_points": ["Implemented in src/click/_termui_impl.py in ProgressBar"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-07",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "behavioral_explanation",
+      "question": "How does Command._parse_args normalize option tokens and convert parsed UNSET values?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/core.py", "start_line": 1385, "end_line": 1430, "relevance": 2}
+      ],
+      "relevant_symbols": ["Command._parse_args"],
+      "expected_answer_points": ["Applies ctx.token_normalize_func to option names", "Scans tokens and assigns positional args, handles each parameter via handle_parse_result, and handles UNSET"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-08",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "behavioral_explanation",
+      "question": "How does Command._assign_args handle variadic nargs == -1 arguments followed by fixed positional arguments?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/core.py", "start_line": 1800, "end_line": 1846, "relevance": 2}
+      ],
+      "relevant_symbols": ["Command._assign_args"],
+      "expected_answer_points": ["Computes need_n for trailing positive nargs arguments", "Slices trailing tokens for fixed trailing args and assigns the prefix buffer to the variadic argument"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-09",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "behavioral_explanation",
+      "question": "How does CliRunner.isolation capture stdout/stderr and preserve stdin handling during test runs?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/testing.py", "start_line": 428, "end_line": 623, "relevance": 2}
+      ],
+      "relevant_symbols": ["CliRunner.isolation"],
+      "expected_answer_points": ["Sets up BytesIOCopy/StreamMixer/_NamedTextIOWrapper streams, patches env overrides, and restores sys streams/env in finally"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-10",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "cross_file_relationship",
+      "question": "How do decorators.version_option and _termui_impl / utils / core interact to print the CLI version and exit?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/decorators.py", "start_line": 417, "end_line": 552, "relevance": 2},
+        {"file_path": "src/click/core.py", "start_line": 239, "end_line": 294, "relevance": 1}
+      ],
+      "relevant_symbols": ["version_option", "Context"],
+      "expected_answer_points": ["version_option registers an eager --version Option callback checking ctx.resilient_parsing and calling echo(...) + ctx.exit()"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-11",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "cross_file_relationship",
+      "question": "How does Command.invoke emit a deprecation warning before calling the underlying callback?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/core.py", "start_line": 1847, "end_line": 1875, "relevance": 2},
+        {"file_path": "src/click/core.py", "start_line": 133, "end_line": 147, "relevance": 1}
+      ],
+      "relevant_symbols": ["Command.invoke", "_format_deprecated_suffix"],
+      "expected_answer_points": ["Checks self.deprecated, formats message with _format_deprecated_suffix, prints red text to stderr via echo/style, then invokes ctx.invoke(self.callback)"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-12",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "configuration_validation",
+      "question": "How does Path.convert validate path readability, writability, and symlink resolution?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/types.py", "start_line": 1132, "end_line": 1204, "relevance": 2}
+      ],
+      "relevant_symbols": ["Path.convert"],
+      "expected_answer_points": ["Resolves symlinks via os.path.realpath when self.resolve_path is True", "Checks exists/file_okay/dir_okay and os.access for writable/readable, calling self.fail on mismatch"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-13",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "configuration_validation",
+      "question": "How does iter_params_for_processing order eager options and prompt/default parameter resolution?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/core.py", "start_line": 173, "end_line": 197, "relevance": 2}
+      ],
+      "relevant_symbols": ["iter_params_for_processing"],
+      "expected_answer_points": ["Sorts parameters prioritizing eager parameters and appearance in invocation_order"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-14",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "error_handling",
+      "question": "How does MissingParameter build its error message from param_hint and parameter type?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/exceptions.py", "start_line": 159, "end_line": 229, "relevance": 2}
+      ],
+      "relevant_symbols": ["MissingParameter", "MissingParameter.format_message"],
+      "expected_answer_points": ["Uses _join_param_hints(self.param_hint) or self.param.get_error_hint", "Includes Missing option/argument/parameter message in format_message"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-15",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "error_handling",
+      "question": "How does NoSuchOption suggest close option names when an unknown flag is passed?",
+      "ground_truth_spans": [
+        {"file_path": "src/click/exceptions.py", "start_line": 232, "end_line": 265, "relevance": 2},
+        {"file_path": "src/click/exceptions.py", "start_line": 26, "end_line": 32, "relevance": 1}
+      ],
+      "relevant_symbols": ["NoSuchOption", "_format_possibilities"],
+      "expected_answer_points": ["Stores possibilities on NoSuchOption and formats suggestions with _format_possibilities"],
+      "should_abstain": false
+    },
+    {
+      "id": "click-eval-16",
+      "split": "held_out",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "category": "unanswerable",
+      "question": "How does Click perform React virtual DOM hydration for browser dashboards?",
+      "ground_truth_spans": [],
+      "relevant_symbols": [],
+      "expected_answer_points": ["Abstain due to insufficient evidence; Click is a Python CLI library without React DOM code"],
+      "should_abstain": true
+    },
+    {
+      "id": "zod-dev-01",
+      "split": "dev",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "symbol_lookup",
+      "question": "Where are the classic coerce.string, coerce.number, and coerce.date helpers defined in Zod v4?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/coerce.ts", "start_line": 4, "end_line": 27, "relevance": 2}
+      ],
+      "relevant_symbols": ["string", "number", "date"],
+      "expected_answer_points": ["Defined in packages/zod/src/v4/classic/coerce.ts forwarding to core._coerced*"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-dev-02",
+      "split": "dev",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "implementation_location",
+      "question": "Where does Zod v4 define the schema JIT compiler function compile() and how does it handle unsupported schemas?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/compile.ts", "start_line": 142, "end_line": 154, "relevance": 2}
+      ],
+      "relevant_symbols": ["compile"],
+      "expected_answer_points": ["Defined in packages/zod/src/v4/core/compile.ts", "Silently returns original schema unless options.strict is true"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-dev-03",
+      "split": "dev",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "behavioral_explanation",
+      "question": "How does deepPartial transform nested object schemas recursively in classic/deep-partial.ts?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/deep-partial.ts", "start_line": 67, "end_line": 76, "relevance": 2},
+        {"file_path": "packages/zod/src/v4/classic/deep-partial.ts", "start_line": 7, "end_line": 64, "relevance": 1}
+      ],
+      "relevant_symbols": ["deepPartial", "DeepPartial"],
+      "expected_answer_points": ["Uses visit() from ../core/visit.js and wraps mapped schemas/types via DeepPartial<T>"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-dev-04",
+      "split": "dev",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "cross_file_relationship",
+      "question": "How do classic/parse.ts safeParse and classic/errors.ts ZodRealError connect to core._safeParse?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/parse.ts", "start_line": 22, "end_line": 34, "relevance": 2},
+        {"file_path": "packages/zod/src/v4/classic/errors.ts", "start_line": 75, "end_line": 86, "relevance": 1}
+      ],
+      "relevant_symbols": ["safeParse", "safeParseAsync", "ZodRealError"],
+      "expected_answer_points": ["classic/parse.ts passes ZodRealError from classic/errors.ts into core._safeParse and core._safeParseAsync"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-dev-05",
+      "split": "dev",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "configuration_validation",
+      "question": "How does detectVersion identify JSON Schema draft versions in from-json-schema.ts?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/from-json-schema.ts", "start_line": 98, "end_line": 113, "relevance": 2}
+      ],
+      "relevant_symbols": ["detectVersion"],
+      "expected_answer_points": ["Inspects schema.$schema URI for draft-2020-12, draft-07, or draft-04, falling back to defaultTarget"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-dev-06",
+      "split": "dev",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "error_handling",
+      "question": "How does flattenError structure form-level and field-level validation issues in core/errors.ts?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/errors.ts", "start_line": 331, "end_line": 342, "relevance": 2}
+      ],
+      "relevant_symbols": ["flattenError"],
+      "expected_answer_points": ["Places zero-length issue paths into formErrors and first path segment errors into fieldErrors"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-dev-07",
+      "split": "dev",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "unanswerable",
+      "question": "How does Zod run SQLite database migrations inside packages/zod/src/v4?",
+      "ground_truth_spans": [],
+      "relevant_symbols": [],
+      "expected_answer_points": ["Abstain due to insufficient evidence; Zod is a schema validation library with no SQLite migration engine"],
+      "should_abstain": true
+    },
+    {
+      "id": "zod-eval-01",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "symbol_lookup",
+      "question": "Where is the $constructor helper function defined in Zod v4 core?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/core.ts", "start_line": 51, "end_line": 149, "relevance": 2}
+      ],
+      "relevant_symbols": ["$constructor"],
+      "expected_answer_points": ["Defined in packages/zod/src/v4/core/core.ts", "Initializes ZodTrait classes and supports optional Parent inheritance"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-02",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "symbol_lookup",
+      "question": "Where are ZodSafeParseResult, ZodSafeParseSuccess, and ZodSafeParseError defined?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/parse.ts", "start_line": 4, "end_line": 6, "relevance": 2}
+      ],
+      "relevant_symbols": ["ZodSafeParseResult", "ZodSafeParseSuccess", "ZodSafeParseError"],
+      "expected_answer_points": ["Defined in packages/zod/src/v4/classic/parse.ts"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-03",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "symbol_lookup",
+      "question": "Where is fromJSONSchema exported and how does it convert JSON Schema inputs?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/from-json-schema.ts", "start_line": 917, "end_line": 942, "relevance": 2}
+      ],
+      "relevant_symbols": ["fromJSONSchema"],
+      "expected_answer_points": ["Defined in packages/zod/src/v4/classic/from-json-schema.ts"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-04",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "implementation_location",
+      "question": "Where is _email implemented in Zod v4 core/api.ts?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/api.ts", "start_line": 96, "end_line": 107, "relevance": 2}
+      ],
+      "relevant_symbols": ["_email"],
+      "expected_answer_points": ["Defined in packages/zod/src/v4/core/api.ts building format: 'email' and check: 'string_format'"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-05",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "implementation_location",
+      "question": "Where are toDotPath and prettifyError implemented for human-readable error formatting?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/errors.ts", "start_line": 521, "end_line": 550, "relevance": 2}
+      ],
+      "relevant_symbols": ["toDotPath", "prettifyError"],
+      "expected_answer_points": ["Implemented in packages/zod/src/v4/core/errors.ts"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-06",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "implementation_location",
+      "question": "Where are codec helpers encode, decode, safeEncode, and safeDecode defined in Zod classic?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/parse.ts", "start_line": 38, "end_line": 76, "relevance": 2}
+      ],
+      "relevant_symbols": ["encode", "decode", "safeEncode", "safeDecode"],
+      "expected_answer_points": ["Defined in packages/zod/src/v4/classic/parse.ts wrapping core._encode/_decode variants with ZodRealError"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-07",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "behavioral_explanation",
+      "question": "How does decodeJSONPointerSegment unescape JSON Pointer reference tokens in from-json-schema.ts?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/from-json-schema.ts", "start_line": 121, "end_line": 123, "relevance": 2},
+        {"file_path": "packages/zod/src/v4/classic/from-json-schema.ts", "start_line": 125, "end_line": 150, "relevance": 1}
+      ],
+      "relevant_symbols": ["decodeJSONPointerSegment", "resolveRef"],
+      "expected_answer_points": ["Replaces ~1 with / and ~0 with ~, used by resolveRef when resolving $ref pointers"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-08",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "behavioral_explanation",
+      "question": "How does snapshotChecks avoid mutating shared check arrays in core/api.ts?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/api.ts", "start_line": 65, "end_line": 75, "relevance": 2}
+      ],
+      "relevant_symbols": ["snapshotChecks", "_string"],
+      "expected_answer_points": ["Clones def.checks with [...def.checks] before creating a schema definition"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-09",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "behavioral_explanation",
+      "question": "How does formatError recursively handle invalid_key and invalid_element union/map issues?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/errors.ts", "start_line": 358, "end_line": 412, "relevance": 2}
+      ],
+      "relevant_symbols": ["formatError"],
+      "expected_answer_points": ["Recurses on issue.issues with extended path for invalid_key and invalid_element before appending issue messages under _errors"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-10",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "cross_file_relationship",
+      "question": "How do classic/errors.ts and core/errors.ts coordinate lazy formatting methods on ZodError?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/errors.ts", "start_line": 35, "end_line": 75, "relevance": 2},
+        {"file_path": "packages/zod/src/v4/core/errors.ts", "start_line": 331, "end_line": 412, "relevance": 1}
+      ],
+      "relevant_symbols": ["_lazyMethod", "initializer", "flattenError", "formatError"],
+      "expected_answer_points": ["classic/errors.ts attaches lazy format() and flatten() getters via _lazyMethod calling core.formatError and core.flattenError"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-11",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "cross_file_relationship",
+      "question": "How does classic/schemas.ts wire default localeError and memoizer configurations from core?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/schemas.ts", "start_line": 15, "end_line": 22, "relevance": 2}
+      ],
+      "relevant_symbols": ["_ensureDefaultLocale", "_ensureDefaultMemoizer"],
+      "expected_answer_points": ["Checks core.globalConfig.localeError and core.globalConfig.memoizer and configures defaults via core.config(...)"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-12",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "configuration_validation",
+      "question": "How do _whenHasSize and _whenHasLength guard runtime check execution in core/checks.ts?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/checks.ts", "start_line": 42, "end_line": 51, "relevance": 2}
+      ],
+      "relevant_symbols": ["_whenHasSize", "_whenHasLength"],
+      "expected_answer_points": ["Verify payload.value has numeric size or length property before executing size/length checks"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-13",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "configuration_validation",
+      "question": "How does checkObjectGuards avoid emitting z.any() for JSON Schema conditional or property-name constraints?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/classic/from-json-schema.ts", "start_line": 159, "end_line": 209, "relevance": 2}
+      ],
+      "relevant_symbols": ["checkObjectGuards"],
+      "expected_answer_points": ["Uses an identity transform/superRefine guard on objectSchema instead of z.any() so toJSONSchema preserves object types"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-14",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "error_handling",
+      "question": "What compile-time error classes does core/compile.ts define for async schemas and unsupported features?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/compile.ts", "start_line": 55, "end_line": 77, "relevance": 2}
+      ],
+      "relevant_symbols": ["ZodCompileAsyncError", "ZodCompileUnsupportedError"],
+      "expected_answer_points": ["Defines ZodCompileAsyncError and ZodCompileUnsupportedError extending Error in core/compile.ts"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-15",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "error_handling",
+      "question": "How does node() in core/errors.ts guard against prototype pollution when building treeified error objects?",
+      "ground_truth_spans": [
+        {"file_path": "packages/zod/src/v4/core/errors.ts", "start_line": 311, "end_line": 320, "relevance": 2},
+        {"file_path": "packages/zod/src/v4/core/errors.ts", "start_line": 430, "end_line": 486, "relevance": 1}
+      ],
+      "relevant_symbols": ["node", "treeifyError"],
+      "expected_answer_points": ["Uses Object.prototype.hasOwnProperty.call before creating nested nodes or assigning keys in errors.ts"],
+      "should_abstain": false
+    },
+    {
+      "id": "zod-eval-16",
+      "split": "held_out",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "category": "unanswerable",
+      "question": "How does Zod generate Kubernetes YAML manifests for microservice auto-scaling?",
+      "ground_truth_spans": [],
+      "relevant_symbols": [],
+      "expected_answer_points": ["Abstain due to insufficient evidence; Zod has no Kubernetes manifest or auto-scaling functionality"],
+      "should_abstain": true
+    }
+  ]
+}

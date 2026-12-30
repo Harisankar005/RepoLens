@@ -60,6 +60,41 @@ const STATUS_CONFIG: Record<
     toneClass: "text-slate-700 dark:text-slate-300 border-slate-500/40 bg-slate-500/10",
     icon: "ban",
   },
+  ready: {
+    label: "Embeddings Ready",
+    toneClass: "text-emerald-700 dark:text-emerald-400 border-emerald-500/40 bg-emerald-500/10",
+    icon: "check",
+  },
+  in_progress: {
+    label: "Embedding",
+    toneClass: "text-sky-700 dark:text-sky-400 border-sky-500/40 bg-sky-500/10",
+    icon: "spin",
+  },
+  not_started: {
+    label: "Not Embedded",
+    toneClass: "text-slate-700 dark:text-slate-300 border-slate-500/40 bg-slate-500/10",
+    icon: "clock",
+  },
+  partial: {
+    label: "Partial Embeddings",
+    toneClass: "text-amber-700 dark:text-amber-400 border-amber-500/40 bg-amber-500/10",
+    icon: "warn",
+  },
+  verified: {
+    label: "Verified Citations",
+    toneClass: "text-emerald-700 dark:text-emerald-400 border-emerald-500/40 bg-emerald-500/10",
+    icon: "check",
+  },
+  repaired_verified: {
+    label: "Repaired & Verified",
+    toneClass: "text-sky-700 dark:text-sky-400 border-sky-500/40 bg-sky-500/10",
+    icon: "check",
+  },
+  insufficient_evidence: {
+    label: "Insufficient Evidence",
+    toneClass: "text-amber-700 dark:text-amber-400 border-amber-500/40 bg-amber-500/10",
+    icon: "warn",
+  },
 };
 
 export function StatusBadge({ status }: StatusBadgeProps) {

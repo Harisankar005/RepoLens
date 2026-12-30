@@ -1,176 +1,85 @@
-# RepoLens
+# RepoLens — Codebase Intelligence, Hybrid Search & Citation-Backed RAG
 
-> **Open-source AI codebase intelligence engine** for AST-aware indexing, hybrid semantic + keyword retrieval, citation-backed RAG answers, dependency visualization, and incremental repository synchronization.
+RepoLens is a local-first codebase intelligence platform that clones public GitHub repositories, builds Tree-sitter AST snapshots and code-aware indexes in PostgreSQL (`pgvector` + `pg_trgm`), generates versioned vector embeddings with resumable deduplication, fuses dense + lexical retrieval with Reciprocal Rank Fusion (`k=60`), and serves citation-verified answers via FastAPI, Redis Streams, Gemini APIs, and React 19.
 
-[![CI](https://github.com/Harisankar005/RepoLens/actions/workflows/ci.yml/badge.svg)](https://github.com/Harisankar005/RepoLens/actions/workflows/ci.yml)
+## Features Implemented (Phases 1–3)
 
-**Current Status:** **Phase 2 — Repository Ingestion & AST Indexing Engine (Implemented & Verified)** (PostgreSQL schema + Alembic migrations, SSRF-hardened shallow Git cloner, Tree-sitter AST parser/chunker for Python/JS/TS/TSX/Go + deterministic text fallback, Redis Streams asynchronous worker, REST API, React repository dashboard, and reproducible benchmarks).
+- **Repository Ingestion & AST Indexing (`v0.2.0`)**: SSRF-hardened GitHub HTTPS validation, shallow non-interactive Git clones, Tree-sitter AST symbol/chunk extraction (`Python`, `JavaScript`, `TypeScript`, `TSX`, `Go`), Redis Streams workers with attempt-token fencing, and immutable snapshots.
+- **Versioned Gemini & Deterministic Embeddings (`gemini-embedding-001`, `1536d`)**: Provider-independent interface, `google-genai` batching/concurrency/backoff+jitter, content-hash deduplication (`chunk_embeddings`), resumable fenced embedding jobs, per-job request/cost budgets, and model-compatibility validation.
+- **Hybrid Code Retrieval (`dense` + `lexical` + `RRF`)**:
+  - Code-aware lexical search (`tsvector`, `pg_trgm`, camelCase/snake_case splitting, exact symbol and file-path boosts).
+  - `pgvector` cosine search supporting dimension-specific partial HNSW indexes (`m=16, ef_construction=64`) with `hnsw.iterative_scan` and exact-scan fallback.
+  - Configurable Reciprocal Rank Fusion (`RRF_K=60`) with rank provenance (`dense_rank`, `lexical_rank`, `fused_rank`) and token-budget context packing.
+- **Citation-Backed & Streaming Q&A (SSE)**:
+  - Prompt-injection-resistant evidence framing (`<untrusted_repository_evidence>`).
+  - Server-side verification of every citation against chunk identity, repository, snapshot commit SHA, file path, symbol, and source line range, plus bounded 1-pass repair and `insufficient_evidence` abstention.
+  - Interactive React dashboard for embedding readiness, dense/lexical/hybrid search, streaming Q&A, clickable inline citations, line-highlighted source viewer, and immutable GitHub links.
+- **Reproducible Evaluation & Benchmarks**: 69-question multi-repo dataset (`benchmarks/eval_dataset.json`: 21 `dev` + 48 `held_out`), 30-question balanced answerability dataset (`benchmarks/answerability_eval.json`), automated offline retrieval/RAG harness (`benchmarks/run_phase3_benchmark.py`), live Gemini end-to-end suite (`benchmarks/run_live_gemini_verification.py`), and an AI-agent-performed semantic citation audit (`benchmarks/manual_citation_review.json`; not independent human verification).
 
----
+## Selected Models & Configuration
 
-## Core Capabilities
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `REPOLENS_EMBEDDING_PROVIDER` | `gemini` | `gemini` (live API) or `deterministic_test` (offline CI/eval) |
+| `REPOLENS_EMBEDDING_MODEL` | `gemini-embedding-001` | Embedding model (`gemini-embedding-001` or `gemini-embedding-2`) |
+| `REPOLENS_EMBEDDING_DIMENSIONS` | `1536` | Explicit vector dimension (with L2 normalization `< 3072`) |
+| `REPOLENS_GEMINI_GENERATION_MODEL` | `gemini-3.5-flash-lite` | Reliably tested development default via `aio.interactions.create(..., store=False)` (configurable; e.g. `gemini-helium` also supported). Free-tier live runs observed wide tail latency (median `1.33 s`, p95 `20.12 s`). |
+| `REPOLENS_RAG_RRF_K` | `60` | Reciprocal Rank Fusion smoothing constant |
+| `REPOLENS_EMBEDDING_MAX_REQUESTS_PER_JOB` | `500` | Safety cap preventing runaway API requests |
+| `REPOLENS_EMBEDDING_MAX_ESTIMATED_COST_USD_PER_JOB` | `1.0` | Safety cap on estimated per-job embedding spend |
 
-- **Phase 1 — Foundation & Observability (Implemented):** FastAPI control plane with structured JSON logging, request correlation IDs, secret-safe `pydantic-settings`, fail-closed `/ready` probes (`pgvector` + `pg_trgm` + Redis), and accessible React + Tailwind UI.
-- **Phase 2 — Repository Ingestion & AST Indexing (Implemented):**
-  - Canonical HTTPS GitHub URL & Git ref validation with SSRF/DNS-rebinding guards (`network_guard.py`), isolated shallow clones (`--depth 1`, no hooks/submodules/LFS/redirects), and guaranteed workspace cleanup.
-  - Multi-language **Tree-sitter** (`0.24.0`) AST parser & deterministic structural chunker supporting **Python**, **JavaScript**, **TypeScript**, **TSX**, and **Go**, plus deterministic line-bounded fallback chunking for textual/config files.
-  - Separate **Redis Streams** asynchronous worker with PostgreSQL authoritative job state, atomic claiming (`FOR UPDATE SKIP LOCKED`), stale-job recovery, DB-to-Redis reconciliation, cooperative cancellation, and immutable snapshot publication.
-  - React dashboard for submitting GitHub repositories, monitoring live indexing stages, inspecting language distribution, and exploring indexed files and AST symbols.
-- **Phases 3–5 (Planned):** Gemini embeddings + RRF hybrid retrieval & citation-backed RAG (Phase 3), dependency graph extraction & visualization (Phase 4), and incremental commit-diff indexing + webhooks (Phase 5).
+## API Endpoints (`/api/v1`)
 
-See [ROADMAP.md](./ROADMAP.md) for phase breakdown, [ARCHITECTURE.md](./ARCHITECTURE.md) for system design and ADRs, and [benchmarks/README.md](./benchmarks/README.md) for measured Phase 2 benchmark results.
+- Indexing & Metadata: `POST /repositories`, `GET /repositories`, `GET /repositories/{id}`, `GET /repositories/{id}/files`, `GET /repositories/{id}/symbols`, `GET /jobs/{job_id}`, `POST /jobs/{job_id}/cancel`
+- Embeddings: `POST /repositories/{id}/embed`, `GET /repositories/{id}/embedding-status`, `GET /embedding-jobs/{job_id}`, `POST /embedding-jobs/{job_id}/cancel`
+- Search & Q&A: `POST /repositories/{id}/search`, `POST /repositories/{id}/ask`, `POST /repositories/{id}/ask/stream` (SSE: `retrieval`, `delta`, `citations`, `done`, `error`), `GET /repositories/{id}/chunks/{chunk_id}`
+- Probes: `GET /health`, `GET /ready` (fail-closed `503`), `GET /api/v1/system/info`
 
----
+## Quickstart
 
-## Repository Layout
-
-```text
-repolens/
-├── backend/
-│   ├── alembic/             # Alembic migration environment & 0001_phase2_indexing_schema.py
-│   ├── src/repolens_api/
-│   │   ├── api/             # FastAPI routes (/health, /ready, /api/v1/system, repositories, jobs)
-│   │   ├── core/            # Pydantic Settings, structured JSON logging, domain exceptions
-│   │   ├── db/              # SQLAlchemy 2.0 ORM models, session bridge, repository_store
-│   │   ├── indexing/        # Language detection, Tree-sitter AST parser, deterministic chunker
-│   │   ├── ingestion/       # GitHub URL/ref validator, SSRF guard, file filter, shallow cloner
-│   │   ├── infrastructure/  # Postgres/pgvector and Redis readiness probes
-│   │   └── worker/          # Redis Streams queue, 9-stage pipeline, resilient worker runner
-│   └── tests/               # Unit tests and live PostgreSQL + Redis integration tests
-├── frontend/                # React 19 + TypeScript + Tailwind CSS dashboard & Vitest tests
-├── infrastructure/          # Docker Compose stacks (full w/ worker & infra-only) + Postgres init
-├── tests/                   # Cross-stack Playwright E2E tests + controlled E2E worker
-├── benchmarks/              # Reproducible Phase 2 benchmark runner and published JSON/CSV results
-└── .github/workflows/ci.yml # CI pipeline (lint, typecheck, unit, integration, E2E, compose)
-```
-
----
-
-## Quick Start
-
-### Prerequisites
-
-- **Python** 3.12+ (recommended package manager: [`uv`](https://docs.astral.sh/uv/))
-- **Node.js** 22+ and `npm`
-- **Git** CLI installed on `PATH` (used by the indexing worker for isolated shallow clones)
-- **Docker** and **Docker Compose** (for PostgreSQL 16 + `pgvector` and Redis 7)
-
-### 1. Configure Environment
+### Full Stack via Docker Compose
 
 ```bash
 cp .env.example .env
+# Optional for live Gemini calls: add GEMINI_API_KEY=... to .env
+# Or set REPOLENS_EMBEDDING_PROVIDER=deterministic_test in .env for offline mode
+docker compose -f infrastructure/docker-compose.yml up --build -d
 ```
 
-Review `.env` and adjust credentials or indexing limits if needed. Never commit `.env` or API keys.
+- Frontend Dashboard: `http://localhost:3000`
+- Backend OpenAPI Docs: `http://localhost:8000/docs`
 
-### 2. Start Infrastructure & Run Migrations
+### Local Development (Postgres + Redis containers, host API/Worker/Vite)
 
 ```bash
 docker compose -f infrastructure/docker-compose.dev.yml up -d
+cd backend && .venv/Scripts/alembic upgrade head
+.venv/Scripts/uvicorn repolens_api.main:app --reload --port 8000
+# Separate terminal:
+.venv/Scripts/python -m repolens_api.worker.main
+# Separate terminal:
+cd frontend && npm run dev
+```
+
+## Verification & Benchmarks
+
+```bash
+# Backend lint, formatting, strict mypy, unit & integration tests
 cd backend
-uv venv
-# Windows PowerShell: .venv\Scripts\Activate.ps1
-# macOS/Linux: source .venv/bin/activate
-uv pip install -e ".[dev]"
-alembic upgrade head
-```
-
-Or bring up the entire containerized stack (`postgres`, `redis`, `backend` with auto-migration, `worker`, `frontend`):
-
-```bash
-docker compose -f infrastructure/docker-compose.yml up --build
-```
-
-### 3. Run the Backend API & Indexing Worker Locally
-
-Terminal 1 (FastAPI control plane):
-
-```bash
-cd backend
-uvicorn repolens_api.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-Terminal 2 (Redis-backed indexing worker):
-
-```bash
-cd backend
-python -m repolens_api.worker.main
-# or via installed console script: repolens-worker
-```
-
-Key endpoints:
-- `GET /health` & `GET /ready` — Liveness & dependency readiness probes (`200 OK` / `503 Service Unavailable`)
-- `GET /api/v1/system/info` — Runtime metadata, schema revision, active worker count, and phase capabilities
-- `POST /api/v1/repositories` — Submit a public HTTPS GitHub repository URL (`202 Accepted`)
-- `GET /api/v1/repositories` — Paginated repository listing
-- `GET /api/v1/repositories/{id}` — Repository metadata, latest snapshot summary, and language distribution
-- `GET /api/v1/repositories/{id}/files` & `/symbols` — Paginated indexed files and AST symbols
-- `POST /api/v1/repositories/{id}/reindex` — Trigger a fresh full indexing job
-- `GET /api/v1/jobs/{id}` & `POST /api/v1/jobs/{id}/cancel` — Live job progress and cooperative cancellation
-
-### 4. Run the Frontend Locally
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-Open `http://localhost:5173` to submit repositories, monitor live job progression, inspect language distributions, and browse files and AST-extracted symbols.
-
----
-
-## Running Checks & Tests
-
-### Backend
-
-```bash
-cd backend
-ruff check .
-ruff format --check .
-mypy src tests
-pytest tests/unit
-```
-
-To run live integration tests against PostgreSQL + Redis (includes Alembic upgrade, worker recovery, reconciliation, snapshot immutability, and local fixture indexing):
-
-```bash
-# Linux/macOS:
+ruff check . && ruff format --check . && mypy src tests && pytest tests/unit
 RUN_INTEGRATION_TESTS=1 pytest tests/integration -v
-# Windows PowerShell:
-$env:RUN_INTEGRATION_TESTS = "1"; .venv\Scripts\python.exe -m pytest tests/integration -v
+
+# Frontend lint, typecheck, unit tests, build
+cd frontend && npm run lint && npm run typecheck && npm test && npm run build
+
+# End-to-end Playwright suite (starts backend, worker, and frontend)
+cd tests/e2e && npx playwright test
+
+# Reproducible Phase 3 Retrieval, RAG & Embedding Deduplication Benchmarks (offline double)
+python benchmarks/run_phase3_benchmark.py --dataset benchmarks/eval_dataset.json
+
+# Live Gemini Verification (pallets/itsdangerous, requires GEMINI_API_KEY in .env)
+python benchmarks/run_live_gemini_verification.py --generation-model gemini-3.5-flash-lite
 ```
 
-### Frontend
-
-```bash
-cd frontend
-npm run lint
-npm run typecheck
-npm test
-npm run build
-```
-
-### Cross-Stack E2E (Playwright)
-
-```bash
-cd tests/e2e
-npm install
-npx playwright install chromium
-npx playwright test
-```
-
----
-
-## Current Scope & Limitations (Phase 2)
-
-- **Public GitHub HTTPS Only:** Only `https://github.com/<owner>/<repo>` URLs are accepted; private repositories, SSH/git/file protocols, and `http.followRedirects` are intentionally disabled for SSRF safety.
-- **No Embeddings or RAG Queries Yet:** `code_chunks` includes an unfixed `vector` column (`embedding`) and `tsvector` column (`search_tsv`) prepared for Phase 3, but no embeddings are generated and no RAG/search endpoints exist yet.
-- **Full Snapshot Reindexing:** Reindexing creates a new immutable snapshot; commit-diff incremental updates and webhooks are deferred to Phase 5.
-- **Supported AST Languages:** Python, JavaScript, TypeScript, TSX, and Go use Tree-sitter AST adapters; other textual/config files use deterministic line-bounded fallback chunking.
-
----
-
-## License
-
-Open-source (MIT License planned prior to first public release).
+See [benchmarks/README.md](benchmarks/README.md) for the evaluation methodology and measured results, and [ARCHITECTURE.md](ARCHITECTURE.md) for ADRs, prompt-injection defenses, privacy disclosures, and known limitations.

@@ -42,6 +42,10 @@ export default defineConfig({
       command: `"${backendPython}" -m uvicorn repolens_api.main:app --host 127.0.0.1 --port 8000`,
       cwd: path.resolve(import.meta.dirname, "../../backend"),
       url: "http://127.0.0.1:8000/health",
+      env: {
+        ...process.env,
+        REPOLENS_EMBEDDING_PROVIDER: process.env.REPOLENS_EMBEDDING_PROVIDER ?? "deterministic_test",
+      },
       reuseExistingServer: !process.env.CI,
       timeout: 30_000,
     },
@@ -49,6 +53,10 @@ export default defineConfig({
       command: `"${backendPython}" "${path.resolve(import.meta.dirname, "./e2e_worker.py")}"`,
       cwd: path.resolve(import.meta.dirname, "../../backend"),
       url: "http://127.0.0.1:8099/health",
+      env: {
+        ...process.env,
+        REPOLENS_EMBEDDING_PROVIDER: process.env.REPOLENS_EMBEDDING_PROVIDER ?? "deterministic_test",
+      },
       reuseExistingServer: !process.env.CI,
       timeout: 30_000,
     },

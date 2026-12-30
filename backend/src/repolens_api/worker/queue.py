@@ -21,6 +21,11 @@ CANCEL_KEY_PREFIX = "repolens:jobs:cancel:"
 DISPATCH_LOCK_PREFIX = "repolens:jobs:dispatched:"
 WORKER_HEARTBEAT_PREFIX = "repolens:workers:heartbeat:"
 
+EMBEDDING_STREAM_KEY = "repolens:embedding:jobs"
+EMBEDDING_CONSUMER_GROUP = "repolens-embedding-workers"
+EMBEDDING_CANCEL_KEY_PREFIX = "repolens:embedding_jobs:cancel:"
+EMBEDDING_DISPATCH_LOCK_PREFIX = "repolens:embedding_jobs:dispatched:"
+
 
 @dataclass(frozen=True, slots=True)
 class QueuedMessage:
@@ -57,26 +62,36 @@ class RedisJobQueue:
         await self._client.aclose()
 
     async def ensure_consumer_group(self) -> None:
-        """Create the consumer group idempotently if it does not yet exist."""
-        try:
-            await self._client.xgroup_create(
-                name=STREAM_KEY,
-                groupname=CONSUMER_GROUP,
-                id="0",
-                mkstream=True,
-            )
-        except ResponseError as exc:
-            if "BUSYGROUP" not in str(exc):
-                raise
+        """Create the indexing and embedding consumer groups idempotently."""
+        for stream_name, group_name in (
+            (STREAM_KEY, CONSUMER_GROUP),
+            (EMBEDDING_STREAM_KEY, EMBEDDING_CONSUMER_GROUP),
+        ):
+            try:
+                await self._client.xgroup_create(
+                    name=stream_name,
+                    groupname=group_name,
+                    id="0",
+                    mkstream=True,
+                )
+            except ResponseError as exc:
+                if "BUSYGROUP" not in str(exc):
+                    raise
 
-    async def enqueue_job(self, job_id: uuid.UUID, *, dedup_ttl_seconds: int = 30) -> str | None:
-        """Push a job ID to the Redis Stream, guarding against tight reconciliation duplicates."""
-        dedup_key = f"{DISPATCH_LOCK_PREFIX}{job_id}"
+    async def _enqueue_to_stream(
+        self,
+        *,
+        stream_key: str,
+        lock_prefix: str,
+        job_id: uuid.UUID,
+        dedup_ttl_seconds: int = 30,
+    ) -> str | None:
+        dedup_key = f"{lock_prefix}{job_id}"
         acquired = await self._client.set(dedup_key, "1", nx=True, ex=dedup_ttl_seconds)
         if not acquired:
             return None
         msg_id = await self._client.xadd(
-            STREAM_KEY,
+            stream_key,
             {
                 "job_id": str(job_id),
                 "enqueued_at": datetime.now(UTC).isoformat(),
@@ -84,9 +99,54 @@ class RedisJobQueue:
         )
         return str(msg_id)
 
+    async def enqueue_job(self, job_id: uuid.UUID, *, dedup_ttl_seconds: int = 30) -> str | None:
+        """Push an indexing job ID to the Redis Stream, guarding against duplicates."""
+        return await self._enqueue_to_stream(
+            stream_key=STREAM_KEY,
+            lock_prefix=DISPATCH_LOCK_PREFIX,
+            job_id=job_id,
+            dedup_ttl_seconds=dedup_ttl_seconds,
+        )
+
+    async def enqueue_embedding_job(
+        self,
+        job_id: uuid.UUID,
+        *,
+        dedup_ttl_seconds: int = 30,
+    ) -> str | None:
+        """Push an embedding job ID to the embedding Redis Stream."""
+        return await self._enqueue_to_stream(
+            stream_key=EMBEDDING_STREAM_KEY,
+            lock_prefix=EMBEDDING_DISPATCH_LOCK_PREFIX,
+            job_id=job_id,
+            dedup_ttl_seconds=dedup_ttl_seconds,
+        )
+
     async def clear_dispatch_guard(self, job_id: uuid.UUID) -> None:
         """Remove dispatch deduplication key so an immediate retry can enqueue cleanly."""
         await self._client.delete(f"{DISPATCH_LOCK_PREFIX}{job_id}")
+
+    async def clear_embedding_dispatch_guard(self, job_id: uuid.UUID) -> None:
+        """Remove embedding dispatch deduplication key for immediate retry."""
+        await self._client.delete(f"{EMBEDDING_DISPATCH_LOCK_PREFIX}{job_id}")
+
+    async def _read_stream_jobs(
+        self,
+        *,
+        stream_key: str,
+        group_name: str,
+        consumer_name: str,
+        count: int,
+        block_ms: int,
+    ) -> list[QueuedMessage]:
+        response = await self._client.xreadgroup(
+            groupname=group_name,
+            consumername=consumer_name,
+            streams={stream_key: ">"},
+            count=count,
+            block=block_ms,
+        )
+        return self._parse_stream_entries(response)
 
     async def read_jobs(
         self,
@@ -95,27 +155,43 @@ class RedisJobQueue:
         count: int = 4,
         block_ms: int = 1000,
     ) -> list[QueuedMessage]:
-        """Read new job messages from the Redis Streams consumer group."""
-        response = await self._client.xreadgroup(
-            groupname=CONSUMER_GROUP,
-            consumername=consumer_name,
-            streams={STREAM_KEY: ">"},
+        """Read new indexing job messages from the Redis Streams consumer group."""
+        return await self._read_stream_jobs(
+            stream_key=STREAM_KEY,
+            group_name=CONSUMER_GROUP,
+            consumer_name=consumer_name,
             count=count,
-            block=block_ms,
+            block_ms=block_ms,
         )
-        return self._parse_stream_entries(response)
 
-    async def claim_pending_jobs(
+    async def read_embedding_jobs(
         self,
         *,
         consumer_name: str,
-        min_idle_ms: int = 60_000,
         count: int = 4,
+        block_ms: int = 500,
     ) -> list[QueuedMessage]:
-        """Reclaim unacknowledged pending stream messages from crashed consumers."""
+        """Read new embedding job messages from the embedding Redis Stream."""
+        return await self._read_stream_jobs(
+            stream_key=EMBEDDING_STREAM_KEY,
+            group_name=EMBEDDING_CONSUMER_GROUP,
+            consumer_name=consumer_name,
+            count=count,
+            block_ms=block_ms,
+        )
+
+    async def _claim_stream_pending(
+        self,
+        *,
+        stream_key: str,
+        group_name: str,
+        consumer_name: str,
+        min_idle_ms: int,
+        count: int,
+    ) -> list[QueuedMessage]:
         claimed = await self._client.xautoclaim(
-            name=STREAM_KEY,
-            groupname=CONSUMER_GROUP,
+            name=stream_key,
+            groupname=group_name,
             consumername=consumer_name,
             min_idle_time=min_idle_ms,
             start_id="0-0",
@@ -126,28 +202,83 @@ class RedisJobQueue:
         entries = claimed[1]
         if not entries:
             return []
-        return self._parse_stream_entries([(STREAM_KEY, entries)])
+        return self._parse_stream_entries([(stream_key, entries)])
+
+    async def claim_pending_jobs(
+        self,
+        *,
+        consumer_name: str,
+        min_idle_ms: int = 60_000,
+        count: int = 4,
+    ) -> list[QueuedMessage]:
+        """Reclaim unacknowledged pending indexing stream messages."""
+        return await self._claim_stream_pending(
+            stream_key=STREAM_KEY,
+            group_name=CONSUMER_GROUP,
+            consumer_name=consumer_name,
+            min_idle_ms=min_idle_ms,
+            count=count,
+        )
+
+    async def claim_pending_embedding_jobs(
+        self,
+        *,
+        consumer_name: str,
+        min_idle_ms: int = 60_000,
+        count: int = 4,
+    ) -> list[QueuedMessage]:
+        """Reclaim unacknowledged pending embedding stream messages."""
+        return await self._claim_stream_pending(
+            stream_key=EMBEDDING_STREAM_KEY,
+            group_name=EMBEDDING_CONSUMER_GROUP,
+            consumer_name=consumer_name,
+            min_idle_ms=min_idle_ms,
+            count=count,
+        )
 
     async def ack_job(self, message_id: str) -> None:
-        """Acknowledge a processed stream message."""
+        """Acknowledge a processed indexing stream message."""
         await self._client.xack(STREAM_KEY, CONSUMER_GROUP, message_id)
+
+    async def ack_embedding_job(self, message_id: str) -> None:
+        """Acknowledge a processed embedding stream message."""
+        await self._client.xack(EMBEDDING_STREAM_KEY, EMBEDDING_CONSUMER_GROUP, message_id)
 
     async def set_cancel_flag(self, job_id: uuid.UUID, *, ttl_seconds: int = 3600) -> None:
         """Publish a fast cancellation signal in Redis for running workers."""
         await self._client.set(f"{CANCEL_KEY_PREFIX}{job_id}", "1", ex=ttl_seconds)
 
+    async def set_embedding_cancel_flag(
+        self, job_id: uuid.UUID, *, ttl_seconds: int = 3600
+    ) -> None:
+        """Publish a fast cancellation signal in Redis for running embedding jobs."""
+        await self._client.set(f"{EMBEDDING_CANCEL_KEY_PREFIX}{job_id}", "1", ex=ttl_seconds)
+
     async def is_cancel_requested(self, job_id: uuid.UUID) -> bool:
-        """Check whether fast cancellation was flagged for a job in Redis."""
+        """Check whether fast cancellation was flagged for an indexing job in Redis."""
         try:
             val = await self._client.get(f"{CANCEL_KEY_PREFIX}{job_id}")
             return str(val) == "1"
         except RedisError:
             return False
 
+    async def is_embedding_cancel_requested(self, job_id: uuid.UUID) -> bool:
+        """Check whether fast cancellation was flagged for an embedding job in Redis."""
+        try:
+            val = await self._client.get(f"{EMBEDDING_CANCEL_KEY_PREFIX}{job_id}")
+            return str(val) == "1"
+        except RedisError:
+            return False
+
     async def clear_cancel_flag(self, job_id: uuid.UUID) -> None:
-        """Clean up cancellation flag after job completion or cancellation."""
+        """Clean up indexing cancellation flag after completion or cancellation."""
         with contextlib.suppress(RedisError):
             await self._client.delete(f"{CANCEL_KEY_PREFIX}{job_id}")
+
+    async def clear_embedding_cancel_flag(self, job_id: uuid.UUID) -> None:
+        """Clean up embedding cancellation flag after completion or cancellation."""
+        with contextlib.suppress(RedisError):
+            await self._client.delete(f"{EMBEDDING_CANCEL_KEY_PREFIX}{job_id}")
 
     async def publish_worker_heartbeat(
         self,

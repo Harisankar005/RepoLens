@@ -10,13 +10,21 @@ import socket
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import timedelta
 
 from redis.exceptions import RedisError
 
+from repolens_api.ai.embeddings import EmbeddingProvider
 from repolens_api.core.config import Settings
 from repolens_api.core.exceptions import StaleAttemptError
 from repolens_api.db.base import utcnow
+from repolens_api.db.embedding_store import (
+    claim_embedding_job,
+    heartbeat_embedding_job,
+    list_due_queued_embedding_jobs,
+    recover_stale_embedding_jobs,
+)
 from repolens_api.db.repository_store import (
     claim_job,
     heartbeat_job,
@@ -24,6 +32,7 @@ from repolens_api.db.repository_store import (
     recover_stale_jobs,
 )
 from repolens_api.db.session import Database
+from repolens_api.worker.embedding_pipeline import EmbeddingPipeline
 from repolens_api.worker.pipeline import AttemptControl, CloneStrategy, IndexingPipeline
 from repolens_api.worker.queue import QueuedMessage, RedisJobQueue
 
@@ -46,6 +55,7 @@ class IndexingWorkerRunner:
         db: Database,
         queue: RedisJobQueue,
         clone_strategy: CloneStrategy | None = None,
+        embedding_provider_factory: Callable[[Settings], EmbeddingProvider] | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
@@ -60,6 +70,13 @@ class IndexingWorkerRunner:
             db=db,
             redis_cancel_check=lambda jid: jid in self._cancelled_jobs_cache,
             clone_strategy=clone_strategy,
+        )
+        self._embedding_cancelled_cache: set[uuid.UUID] = set()
+        self._embedding_pipeline = EmbeddingPipeline(
+            settings=settings,
+            db=db,
+            redis_cancel_check=lambda jid: jid in self._embedding_cancelled_cache,
+            provider_factory=embedding_provider_factory,
         )
 
     def request_stop(self) -> None:
@@ -102,6 +119,38 @@ class IndexingWorkerRunner:
             except RedisError:
                 logger.warning(
                     "Failed to re-enqueue due job to Redis during reconciliation",
+                    extra={"job_id": str(job_id)},
+                )
+
+        recovered_emb = await self._db.run_in_session(
+            lambda session: recover_stale_embedding_jobs(
+                session,
+                stale_before=stale_before,
+                backoff_base_seconds=self._settings.job_retry_backoff_base_seconds,
+            )
+        )
+        for job_id, outcome in recovered_emb:
+            logger.warning(
+                "Recovered stale embedding job",
+                extra={"job_id": str(job_id), "outcome": outcome},
+            )
+            if outcome == "queued":
+                with contextlib.suppress(RedisError):
+                    await self._queue.clear_embedding_dispatch_guard(job_id)
+
+        due_emb_ids = await self._db.run_in_session(
+            lambda session: list_due_queued_embedding_jobs(
+                session,
+                now=now,
+                stale_queued_before=stale_queued_before,
+            )
+        )
+        for job_id in due_emb_ids:
+            try:
+                await self._queue.enqueue_embedding_job(job_id, dedup_ttl_seconds=20)
+            except RedisError:
+                logger.warning(
+                    "Failed to re-enqueue due embedding job to Redis during reconciliation",
                     extra={"job_id": str(job_id)},
                 )
 
@@ -163,6 +212,94 @@ class IndexingWorkerRunner:
         finally:
             self._semaphore.release()
 
+    async def process_one_embedding_message(self, msg: QueuedMessage) -> None:
+        """Claim and execute a single Redis Stream embedding job with attempt-token fencing."""
+        try:
+            claimed = await self._db.run_in_session(
+                lambda session: claim_embedding_job(
+                    session, job_id=msg.job_id, worker_id=self.worker_id
+                )
+            )
+            if claimed is None or claimed.attempt_token is None:
+                await self._queue.ack_embedding_job(msg.message_id)
+                return
+
+            attempt_token = claimed.attempt_token
+            control = AttemptControl(
+                job_id=msg.job_id,
+                attempt_token=attempt_token,
+                deadline_monotonic=time.monotonic() + self._settings.job_timeout_seconds,
+                abort_event=threading.Event(),
+            )
+
+            watcher_task = asyncio.create_task(
+                self._watch_embedding_heartbeat_and_cancel(control),
+                name=f"emb-watch-{msg.job_id}",
+            )
+            try:
+                result = await self._embedding_pipeline.execute_claimed_job(
+                    msg.job_id,
+                    attempt_token=attempt_token,
+                    attempt_control=control,
+                )
+                logger.info(
+                    "Finished embedding job attempt",
+                    extra={
+                        "job_id": str(msg.job_id),
+                        "attempt_token": str(attempt_token),
+                        "final_status": result.final_status,
+                        "embedded_chunks": result.embedded_chunks,
+                        "cache_hits": result.cache_hits,
+                        "provider_requests": result.provider_requests,
+                        "error_code": result.error_code,
+                    },
+                )
+            finally:
+                watcher_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watcher_task
+                self._embedding_cancelled_cache.discard(msg.job_id)
+                await self._queue.clear_embedding_cancel_flag(msg.job_id)
+                await self._queue.ack_embedding_job(msg.message_id)
+        finally:
+            self._semaphore.release()
+
+    async def _watch_embedding_heartbeat_and_cancel(self, control: AttemptControl) -> None:
+        """Keep DB heartbeat fresh during embedding batches and propagate cancel signals."""
+        hb_interval = max(1.0, self._settings.worker_heartbeat_interval_seconds)
+        last_hb = time.monotonic()
+        while not self._stop_event.is_set():
+            if await self._queue.is_embedding_cancel_requested(control.job_id):
+                self._embedding_cancelled_cache.add(control.job_id)
+                control.signal_abort("cancelled")
+                return
+
+            now_mono = time.monotonic()
+            if now_mono - last_hb >= hb_interval:
+                try:
+                    cancelled = await self._db.run_in_session(
+                        lambda session: heartbeat_embedding_job(
+                            session,
+                            job_id=control.job_id,
+                            attempt_token=control.attempt_token,
+                        )
+                    )
+                    last_hb = now_mono
+                    if cancelled:
+                        self._embedding_cancelled_cache.add(control.job_id)
+                        control.signal_abort("cancelled")
+                        return
+                except StaleAttemptError:
+                    control.signal_abort("stale")
+                    return
+                except Exception:
+                    logger.warning(
+                        "Periodic DB embedding job heartbeat failed",
+                        extra={"job_id": str(control.job_id)},
+                    )
+
+            await asyncio.sleep(0.5)
+
     async def _watch_job_heartbeat_and_cancel(self, control: AttemptControl) -> None:
         """Keep DB heartbeat fresh during long stages and propagate cancel/ownership signals."""
         hb_interval = max(1.0, self._settings.worker_heartbeat_interval_seconds)
@@ -221,17 +358,32 @@ class IndexingWorkerRunner:
                 break
 
             try:
+                is_embedding = False
                 messages = await self._queue.claim_pending_jobs(
                     consumer_name=self.worker_id,
                     min_idle_ms=int(self._settings.worker_stale_job_timeout_seconds * 1000),
                     count=1,
                 )
                 if not messages:
+                    messages = await self._queue.claim_pending_embedding_jobs(
+                        consumer_name=self.worker_id,
+                        min_idle_ms=int(self._settings.worker_stale_job_timeout_seconds * 1000),
+                        count=1,
+                    )
+                    is_embedding = bool(messages)
+                if not messages:
                     messages = await self._queue.read_jobs(
                         consumer_name=self.worker_id,
                         count=1,
-                        block_ms=int(self._settings.worker_poll_interval_seconds * 1000),
+                        block_ms=int(self._settings.worker_poll_interval_seconds * 500),
                     )
+                if not messages:
+                    messages = await self._queue.read_embedding_jobs(
+                        consumer_name=self.worker_id,
+                        count=1,
+                        block_ms=int(self._settings.worker_poll_interval_seconds * 500),
+                    )
+                    is_embedding = bool(messages)
             except RedisError:
                 self._semaphore.release()
                 logger.warning("Redis poll error in worker loop; backing off")
@@ -247,9 +399,14 @@ class IndexingWorkerRunner:
                 self._semaphore.release()
                 continue
 
+            coro = (
+                self.process_one_embedding_message(messages[0])
+                if is_embedding
+                else self.process_one_message(messages[0])
+            )
             task = asyncio.create_task(
-                self.process_one_message(messages[0]),
-                name=f"job-exec-{messages[0].job_id}",
+                coro,
+                name=f"{'emb' if is_embedding else 'job'}-exec-{messages[0].job_id}",
             )
             self._active_tasks.add(task)
             task.add_done_callback(self._on_job_task_done)

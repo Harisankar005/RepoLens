@@ -239,6 +239,7 @@ async def test_maintenance_runs_independently_when_all_worker_slots_occupied() -
     queue = MagicMock()
     queue.ensure_consumer_group = AsyncMock()
     queue.claim_pending_jobs = AsyncMock(return_value=[])
+    queue.claim_pending_embedding_jobs = AsyncMock(return_value=[])
     queue.read_jobs = AsyncMock(
         side_effect=[
             [QueuedMessage(message_id=msg_id, job_id=job_id, raw_fields={"job_id": str(job_id)})],
@@ -248,6 +249,7 @@ async def test_maintenance_runs_independently_when_all_worker_slots_occupied() -
             [],
         ]
     )
+    queue.read_embedding_jobs = AsyncMock(return_value=[])
     queue.publish_worker_heartbeat = AsyncMock()
     queue.ack_job = AsyncMock()
     queue.clear_cancel_flag = AsyncMock()

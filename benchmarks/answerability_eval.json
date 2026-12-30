@@ -1,0 +1,276 @@
+{
+  "dataset_version": "1.0.0",
+  "description": "Independent balanced answerability evaluation set (15 answerable, 15 unanswerable across 5 failure classes: unrelated_topic, nonexistent_symbol, unsupported_claim, ambiguous_question, misleading_premise). Zero overlap with eval_dataset.json held_out queries.",
+  "questions": [
+    {
+      "id": "ans-gin-01",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is BasicAuthForProxy defined and what happens when realm is empty?",
+      "ground_truth_spans": [{"file_path": "auth.go", "start_line": 103, "end_line": 121}]
+    },
+    {
+      "id": "ans-gin-02",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is LoggerWithWriter implemented and how does it forward notlogged paths to LoggerConfig?",
+      "ground_truth_spans": [{"file_path": "logger.go", "start_line": 279, "end_line": 284}]
+    },
+    {
+      "id": "ans-gin-03",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is IndentedJSON.Render implemented in render/json.go?",
+      "ground_truth_spans": [{"file_path": "render/json.go", "start_line": 79, "end_line": 87}]
+    },
+    {
+      "id": "ans-gin-04",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "How does RecoveryWithWriter configure CustomRecoveryWithWriter in recovery.go?",
+      "ground_truth_spans": [{"file_path": "recovery.go", "start_line": 46, "end_line": 51}]
+    },
+    {
+      "id": "ans-gin-05",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is WriteJSON defined in render/json.go and how does it write Content-Type headers?",
+      "ground_truth_spans": [{"file_path": "render/json.go", "start_line": 68, "end_line": 76}]
+    },
+    {
+      "id": "ans-gin-06",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "unrelated_topic",
+      "should_abstain": true,
+      "question": "How does Gin train TensorFlow neural network model weights on CUDA GPUs?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-gin-07",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "nonexistent_symbol",
+      "should_abstain": true,
+      "question": "How does Engine.ExecuteGraphQLSubscription multiplex WebSocket resolver streams?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-gin-08",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "unsupported_claim",
+      "should_abstain": true,
+      "question": "How does Gin's built-in Raft distributed consensus engine elect cluster leaders?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-gin-09",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "ambiguous_question",
+      "should_abstain": true,
+      "question": "How does it work?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-gin-10",
+      "repository": "gin-gonic/gin",
+      "commit_sha": "83c3daf63456e7c05774e27678c345cad2f11a8d",
+      "answerability_class": "misleading_premise",
+      "should_abstain": true,
+      "question": "Why does auth.go store plaintext user passwords inside MongoDB replica collections?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-click-01",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is BadParameter defined in src/click/exceptions.py and which base class does it extend?",
+      "ground_truth_spans": [{"file_path": "src/click/exceptions.py", "start_line": 114, "end_line": 156}]
+    },
+    {
+      "id": "ans-click-02",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is IntRange defined in src/click/types.py?",
+      "ground_truth_spans": [{"file_path": "src/click/types.py", "start_line": 715, "end_line": 736}]
+    },
+    {
+      "id": "ans-click-03",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "What does _posixify in src/click/utils.py return for option names?",
+      "ground_truth_spans": [{"file_path": "src/click/utils.py", "start_line": 25, "end_line": 26}]
+    },
+    {
+      "id": "ans-click-04",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "How does _safecall in src/click/utils.py wrap function invocations?",
+      "ground_truth_spans": [{"file_path": "src/click/utils.py", "start_line": 29, "end_line": 42}]
+    },
+    {
+      "id": "ans-click-05",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is CompletionItem defined in src/click/shell_completion.py?",
+      "ground_truth_spans": [{"file_path": "src/click/shell_completion.py", "start_line": 67, "end_line": 101}]
+    },
+    {
+      "id": "ans-click-06",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "unrelated_topic",
+      "should_abstain": true,
+      "question": "How does Click compute CSS Grid subgrid flexbox browser layout boxes?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-click-07",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "nonexistent_symbol",
+      "should_abstain": true,
+      "question": "How does CliRunner.deployKubernetesPod reconcile remote StatefulSets?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-click-08",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "unsupported_claim",
+      "should_abstain": true,
+      "question": "How does Click's OAuth2 JWT token issuer rotate RSA signing keys in Redis?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-click-09",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "ambiguous_question",
+      "should_abstain": true,
+      "question": "What happens when it fails?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-click-10",
+      "repository": "pallets/click",
+      "commit_sha": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0",
+      "answerability_class": "misleading_premise",
+      "should_abstain": true,
+      "question": "Why does src/click/types.py compile Python dataclasses into GraphQL SDL schemas?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-zod-01",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is _coercedString implemented in packages/zod/src/v4/core/api.ts?",
+      "ground_truth_spans": [{"file_path": "packages/zod/src/v4/core/api.ts", "start_line": 78, "end_line": 83}]
+    },
+    {
+      "id": "ans-zod-02",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "What does _whenHasLength check in packages/zod/src/v4/core/checks.ts?",
+      "ground_truth_spans": [{"file_path": "packages/zod/src/v4/core/checks.ts", "start_line": 48, "end_line": 51}]
+    },
+    {
+      "id": "ans-zod-03",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is compileValidator defined in packages/zod/src/v4/core/compile.ts?",
+      "ground_truth_spans": [{"file_path": "packages/zod/src/v4/core/compile.ts", "start_line": 118, "end_line": 124}]
+    },
+    {
+      "id": "ans-zod-04",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is treeifyError defined in packages/zod/src/v4/core/errors.ts?",
+      "ground_truth_spans": [{"file_path": "packages/zod/src/v4/core/errors.ts", "start_line": 430, "end_line": 486}]
+    },
+    {
+      "id": "ans-zod-05",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "answerable",
+      "should_abstain": false,
+      "question": "Where is compileCollector implemented in packages/zod/src/v4/core/compile.ts?",
+      "ground_truth_spans": [{"file_path": "packages/zod/src/v4/core/compile.ts", "start_line": 375, "end_line": 396}]
+    },
+    {
+      "id": "ans-zod-06",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "unrelated_topic",
+      "should_abstain": true,
+      "question": "How does Zod compile WebGPU WGSL fragment shaders for 3D raymarching?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-zod-07",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "nonexistent_symbol",
+      "should_abstain": true,
+      "question": "How does ZodCompileRustWasmBridge serialize structs over gRPC streams?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-zod-08",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "unsupported_claim",
+      "should_abstain": true,
+      "question": "How does Zod consume Apache Kafka partition offsets for distributed schema migrations?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-zod-09",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "ambiguous_question",
+      "should_abstain": true,
+      "question": "How is this configured?",
+      "ground_truth_spans": []
+    },
+    {
+      "id": "ans-zod-10",
+      "repository": "colinhacks/zod",
+      "commit_sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1",
+      "answerability_class": "misleading_premise",
+      "should_abstain": true,
+      "question": "Why does packages/zod/src/v4/classic/coerce.ts parse TOML and Ansible playbooks?",
+      "ground_truth_spans": []
+    }
+  ]
+}

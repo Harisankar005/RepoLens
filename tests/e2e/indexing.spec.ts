@@ -22,19 +22,53 @@ test.describe("Phase 2 Repository Ingestion & AST Indexing", () => {
     const refInput = page.getByLabel(/Branch or Tag/i);
     await refInput.fill("main");
 
+    const submitPromise = page.waitForResponse(
+      (res) => res.url().endsWith("/api/v1/repositories") && res.request().method() === "POST",
+    );
     await page.getByRole("button", { name: /Index Repository/i }).click();
+    const submitRes = await submitPromise;
+    expect(submitRes.status()).toBe(202);
+    const submitBody = (await submitRes.json()) as {
+      repository: { id: string };
+      job: { id: string };
+    };
 
-    // Wait for the repository to appear and reach Completed state via live worker polling.
-    await expect(page.getByText("repolens-e2e/sample-polyglot").first()).toBeVisible({
+    // Wait until the React UI receives the repository detail for this exact completed indexing job.
+    await page.waitForResponse(
+      async (res) => {
+        if (
+          !res.url().endsWith(`/api/v1/repositories/${submitBody.repository.id}`) ||
+          res.request().method() !== "GET" ||
+          res.status() !== 200
+        ) {
+          return false;
+        }
+        try {
+          const data = (await res.json()) as {
+            repository?: { latest_job?: { id?: string; status?: string } };
+          };
+          return (
+            data.repository?.latest_job?.id === submitBody.job.id &&
+            data.repository?.latest_job?.status === "completed"
+          );
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 25_000 },
+    );
+
+    // Wait for the selected repository detail panel to finish indexing and show Completed.
+    const detailSection = page.locator("#repository-detail");
+    await expect(detailSection).toBeVisible({ timeout: 15_000 });
+    await expect(detailSection.getByRole("heading", { name: "repolens-e2e/sample-polyglot" })).toBeVisible({
       timeout: 15_000,
     });
-    await expect(
-      page.locator("#repositories").getByText("Completed", { exact: true }).first(),
-    ).toBeVisible({ timeout: 25_000 });
+    await expect(detailSection.getByText("Completed", { exact: true })).toBeVisible({
+      timeout: 25_000,
+    });
 
     // Verify detail panel shows real indexed files, symbols, and language distribution.
-    const detailSection = page.locator("#repository-detail");
-    await expect(detailSection).toBeVisible();
     const filesPanel = detailSection.getByRole("tabpanel", { name: /Files/i });
     await expect(filesPanel.getByText("src/engine.py")).toBeVisible();
     await expect(filesPanel.getByText("src/client.ts")).toBeVisible();
@@ -45,5 +79,51 @@ test.describe("Phase 2 Repository Ingestion & AST Indexing", () => {
     const symbolsPanel = detailSection.getByRole("tabpanel", { name: /Symbols/i });
     await expect(symbolsPanel.getByRole("cell", { name: "IndexEngine.run", exact: true })).toBeVisible();
     await expect(symbolsPanel.getByRole("cell", { name: "checkStatus", exact: true })).toBeVisible();
+
+    // Wait for Embedding Readiness panel to load, then trigger embeddings if not already ready.
+    await expect(detailSection.getByRole("heading", { name: "Embedding Readiness" })).toBeVisible({
+      timeout: 15_000,
+    });
+    const embedBtn = detailSection.getByRole("button", {
+      name: /Generate Embeddings|Resume Embeddings|Embeddings Up to Date/i,
+    });
+    await expect(embedBtn).toBeVisible({ timeout: 10_000 });
+    if (await embedBtn.isEnabled()) {
+      const embedPromise = page.waitForResponse(
+        (res) => res.url().includes("/embed") && res.request().method() === "POST",
+      );
+      await embedBtn.click();
+      const embedRes = await embedPromise;
+      expect(embedRes.status()).toBe(202);
+    }
+    await expect(detailSection.getByText("Embeddings Ready")).toBeVisible({ timeout: 25_000 });
+
+    // Search source code via Hybrid Retrieval.
+    await detailSection.getByRole("tab", { name: /Code Search/i }).click();
+    const searchPanel = detailSection.getByRole("tabpanel", { name: /Code Search/i });
+    await searchPanel.getByLabel(/Search Query/i).fill("IndexEngine.run");
+    await searchPanel.getByRole("button", { name: /Search Code/i }).click();
+    await expect(searchPanel.getByText(/src\/engine\.py/i).first()).toBeVisible({ timeout: 15_000 });
+
+    // Ask a question via Streaming Q&A and inspect clicked inline citation.
+    await detailSection.getByRole("tab", { name: /Ask Codebase/i }).click();
+    const askPanel = detailSection.getByRole("tabpanel", { name: /Ask Codebase/i });
+    await askPanel.getByLabel(/Ask a Question About/i).fill("How does IndexEngine.run work?");
+    await askPanel.getByRole("button", { name: /Ask Codebase/i }).click();
+
+    await expect(askPanel.getByText("Verified Citations")).toBeVisible({ timeout: 15_000 });
+    await askPanel.getByRole("button", { name: "[E1]" }).click();
+    const viewer = askPanel.getByLabel("Cited source code viewer");
+    await expect(viewer).toBeVisible({ timeout: 10_000 });
+    await expect(viewer.getByText("src/engine.py")).toBeVisible();
+
+    // Ask an out-of-scope question and verify insufficient-evidence handling.
+    await askPanel
+      .getByLabel(/Ask a Question About/i)
+      .fill("How does Kubernetes ingress TLS termination work?");
+    await askPanel.getByRole("button", { name: /Ask Codebase/i }).click();
+    await expect(askPanel.getByText(/Insufficient Evidence/i).first()).toBeVisible({
+      timeout: 15_000,
+    });
   });
 });

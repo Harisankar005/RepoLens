@@ -180,6 +180,7 @@ class CodeChunk(Base):
         Index("ix_code_chunks_snapshot_file", "snapshot_id", "file_id"),
         Index("ix_code_chunks_file_line", "file_id", "start_line"),
         Index("ix_code_chunks_content_sha256", "content_sha256"),
+        Index("ix_code_chunks_snapshot_qualified_name", "snapshot_id", "qualified_name"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -192,6 +193,7 @@ class CodeChunk(Base):
     chunk_uid: Mapped[str] = mapped_column(String(128), nullable=False)
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    lexical_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     chunk_type: Mapped[str] = mapped_column(String(64), nullable=False)
     qualified_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
     start_line: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -338,3 +340,172 @@ class IndexingJob(Base):
 
     repository: Mapped[Repository] = relationship(back_populates="jobs")
     snapshot: Mapped[Snapshot | None] = relationship()
+
+
+class ChunkEmbedding(Base):
+    """Versioned, model-scoped vector embedding for a single immutable CodeChunk."""
+
+    __tablename__ = "chunk_embeddings"
+    __table_args__ = (
+        UniqueConstraint(
+            "chunk_id",
+            "model_name",
+            "dimensions",
+            "config_version",
+            name="uq_chunk_embeddings_space",
+        ),
+        CheckConstraint(
+            "dimensions >= 128 AND dimensions <= 3072",
+            name="ck_chunk_embeddings_dimensions",
+        ),
+        Index(
+            "ix_chunk_embeddings_snapshot_space",
+            "snapshot_id",
+            "model_name",
+            "dimensions",
+            "config_version",
+        ),
+        Index(
+            "ix_chunk_embeddings_cache_lookup",
+            "input_hash",
+            "model_name",
+            "dimensions",
+            "config_version",
+        ),
+        Index("ix_chunk_embeddings_repo_snapshot", "repository_id", "snapshot_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    chunk_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("code_chunks.id", ondelete="CASCADE"), nullable=False
+    )
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    dimensions: Mapped[int] = mapped_column(Integer, nullable=False)
+    config_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding: Mapped[Any] = mapped_column(UnfixedVector(), nullable=False)
+    token_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    chunk: Mapped[CodeChunk] = relationship()
+
+
+class EmbeddingJob(Base):
+    """Authoritative PostgreSQL state for resumable, fenced embedding jobs."""
+
+    __tablename__ = "embedding_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            name="ck_embedding_jobs_status",
+        ),
+        CheckConstraint(
+            "dimensions >= 128 AND dimensions <= 3072",
+            name="ck_embedding_jobs_dimensions",
+        ),
+        Index(
+            "uq_embedding_jobs_active_snapshot_space",
+            "snapshot_id",
+            "model_name",
+            "dimensions",
+            "config_version",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        Index("ix_embedding_jobs_status_retry", "status", "next_retry_at"),
+        Index("ix_embedding_jobs_status_heartbeat", "status", "heartbeat_at"),
+        Index("ix_embedding_jobs_repo_created", "repository_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    dimensions: Mapped[int] = mapped_column(Integer, nullable=False)
+    config_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
+    current_stage: Mapped[str] = mapped_column(String(64), nullable=False, default="queued")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    total_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    eligible_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    embedded_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    unique_inputs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cache_hits: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    provider_requests: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    estimated_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retryable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    attempt_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    repository: Mapped[Repository] = relationship()
+    snapshot: Mapped[Snapshot] = relationship()
+
+
+class SnapshotEmbeddingState(Base):
+    """Authoritative per-snapshot embedding readiness metadata without mutating snapshots."""
+
+    __tablename__ = "snapshot_embedding_states"
+    __table_args__ = (
+        UniqueConstraint(
+            "snapshot_id",
+            "model_name",
+            "dimensions",
+            "config_version",
+            name="uq_snapshot_embedding_states_space",
+        ),
+        CheckConstraint(
+            "status IN ('not_started', 'in_progress', 'ready', 'partial', 'failed')",
+            name="ck_snapshot_embedding_states_status",
+        ),
+        Index("ix_snapshot_embedding_states_repo", "repository_id", "snapshot_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    dimensions: Mapped[int] = mapped_column(Integer, nullable=False)
+    config_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="not_started")
+    total_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    embedded_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("embedding_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    last_error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )

@@ -32,7 +32,7 @@ class SchemaDiagnostics(BaseModel):
     """PostgreSQL Alembic schema diagnostic summary."""
 
     alembic_revision: str | None = None
-    expected_revision: str = "0002_job_attempt_token"
+    expected_revision: str = "0003_phase3_embeddings_search"
     migrated: bool = False
 
 
@@ -65,6 +65,7 @@ class SystemInfoResponse(BaseModel):
     capabilities: list[PhaseCapability]
     schema_info: SchemaDiagnostics = SchemaDiagnostics()
     worker_info: WorkerDiagnostics = WorkerDiagnostics()
+    ai_config: dict[str, str | int] = {}
 
 
 @router.get(
@@ -91,8 +92,8 @@ async def get_system_info(
             )
             schema_diag = SchemaDiagnostics(
                 alembic_revision=rev,
-                expected_revision="0002_job_attempt_token",
-                migrated=(rev == "0002_job_attempt_token"),
+                expected_revision="0003_phase3_embeddings_search",
+                migrated=(rev == "0003_phase3_embeddings_search"),
             )
         except (SQLAlchemyError, TimeoutError, OSError):
             pass
@@ -157,10 +158,10 @@ async def get_system_info(
                 id="hybrid-rag",
                 name="Hybrid Retrieval & Citation-Backed RAG",
                 target_phase="Phase 3",
-                status="planned",
+                status="implemented",
                 summary=(
                     "pgvector HNSW + PostgreSQL lexical search fused with RRF "
-                    "and Gemini citation synthesis."
+                    "and Gemini citation synthesis with SSE streaming."
                 ),
             ),
             PhaseCapability(
@@ -180,4 +181,12 @@ async def get_system_info(
         ],
         schema_info=schema_diag,
         worker_info=worker_diag,
+        ai_config={
+            "embedding_provider": settings.embedding_provider,
+            "embedding_model": settings.embedding_model,
+            "embedding_dimensions": settings.embedding_dimensions,
+            "embedding_config_version": settings.embedding_config_version,
+            "generation_model": settings.gemini_generation_model,
+            "rrf_k": settings.rag_rrf_k,
+        },
     )

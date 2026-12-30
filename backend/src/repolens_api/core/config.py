@@ -22,8 +22,8 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "RepoLens"
-    version: str = "0.2.0"
-    phase: str = "phase-2-repository-indexing"
+    version: str = "0.3.0"
+    phase: str = "phase-3-hybrid-retrieval-rag"
     env: Literal["development", "staging", "production", "test"] = "development"
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -79,6 +79,31 @@ class Settings(BaseSettings):
     chunk_min_chars: int = Field(default=120, ge=20, le=2000)
     chunk_overlap_chars: int = Field(default=200, ge=0, le=2000)
     parser_config_version: str = "ts-0.24-v1"
+
+    # --- Phase 3: Embeddings, Hybrid Retrieval & Citation-Backed RAG ---
+    embedding_provider: Literal["gemini", "deterministic_test"] = "gemini"
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = Field(default=1536, ge=128, le=3072)
+    embedding_config_version: str = "emb-v1"
+    embedding_batch_size: int = Field(default=32, ge=1, le=100)
+    embedding_max_concurrency: int = Field(default=4, ge=1, le=16)
+    embedding_timeout_seconds: float = Field(default=30.0, gt=1.0, le=300.0)
+    embedding_max_retries: int = Field(default=4, ge=0, le=10)
+    embedding_backoff_base_seconds: float = Field(default=1.0, ge=0.1, le=60.0)
+    embedding_max_requests_per_job: int = Field(default=500, ge=1, le=100000)
+    embedding_max_estimated_cost_usd_per_job: float = Field(default=1.0, ge=0.0, le=1000.0)
+
+    gemini_generation_model: str = "gemini-3.5-flash-lite"
+    gemini_generation_timeout_seconds: float = Field(default=60.0, gt=1.0, le=300.0)
+    gemini_generation_max_output_tokens: int = Field(default=2048, ge=128, le=16384)
+    gemini_generation_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+
+    rag_rrf_k: int = Field(default=60, ge=1, le=1000)
+    rag_context_token_budget: int = Field(default=6000, ge=500, le=100000)
+    rag_dense_candidates: int = Field(default=30, ge=1, le=200)
+    rag_lexical_candidates: int = Field(default=30, ge=1, le=200)
+    rag_final_top_k: int = Field(default=8, ge=1, le=30)
+    rag_hnsw_ef_search: int = Field(default=80, ge=10, le=1000)
 
     gemini_api_key: SecretStr | None = Field(
         default=None,

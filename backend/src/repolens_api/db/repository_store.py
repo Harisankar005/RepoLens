@@ -21,6 +21,7 @@ from repolens_api.db.models import (
     Snapshot,
     Symbol,
 )
+from repolens_api.indexing.lexical import build_chunk_lexical_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -639,6 +640,12 @@ def publish_snapshot_atomically(
             chunk_uid=c.chunk_uid,
             chunk_index=c.chunk_index,
             source_text=c.source_text,
+            lexical_text=build_chunk_lexical_text(
+                file_path=c.file_path,
+                qualified_name=c.qualified_name,
+                chunk_type=c.chunk_type,
+                source_text=c.source_text,
+            ),
             chunk_type=c.chunk_type,
             qualified_name=c.qualified_name,
             start_line=c.start_line,
@@ -654,6 +661,30 @@ def publish_snapshot_atomically(
     ]
     if chunk_rows:
         session.add_all(chunk_rows)
+        session.flush()
+        session.execute(
+            text(
+                """
+                UPDATE code_chunks AS cc
+                SET search_tsv =
+                    setweight(
+                        to_tsvector(
+                            'simple',
+                            coalesce(f.path, '') || ' ' || coalesce(cc.qualified_name, '')
+                        ),
+                        'A'
+                    )
+                    || setweight(
+                        to_tsvector('simple', coalesce(cc.lexical_text, cc.source_text)),
+                        'B'
+                    )
+                FROM files AS f
+                WHERE cc.file_id = f.id
+                  AND cc.snapshot_id = :snapshot_id
+                """
+            ),
+            {"snapshot_id": snapshot.id},
+        )
 
     symbol_rows: list[Symbol] = [
         Symbol(

@@ -1,78 +1,126 @@
 # RepoLens Benchmarks
 
-Reproducible evaluation suite measuring Phase 2 repository indexing throughput, Python-traced and OS-process memory footprint, full structural repeat-run determinism, and AST-aware chunking quality against a deterministic fixed-size baseline.
+Reproducible Phase 2 (ingestion/indexing) and Phase 3 (embeddings, dense/lexical/hybrid retrieval, and citation-backed RAG) benchmark harnesses measured against live PostgreSQL (`pgvector` 1.0.0 + `pg_trgm`).
 
-All results reported here were directly measured by running `benchmarks/run_phase2_benchmark.py` against pinned commit SHAs and live PostgreSQL 16 (`pgvector`). No values are estimated or fabricated.
+## Reference Repositories (Pinned Commits)
 
----
-
-## Hardware, Runtime & Parser Configuration
-
-- **Timestamp (UTC):** `2026-12-29T17:24:12Z`
-- **OS / CPU:** Windows 11 (`Windows-11-10.0.26300-SP0`), AMD64 Family 25 Model 68 Stepping 1 (16 logical CPUs)
-- **Python / Git:** Python `3.12.7`, `git version 2.56.0.windows.2`
-- **Dependencies:** `tree-sitter==0.24.0`, `tree-sitter-python==0.23.6`, `tree-sitter-javascript==0.23.1`, `tree-sitter-typescript==0.23.2`, `tree-sitter-go==0.23.4`, `sqlalchemy==2.1.10`, `psycopg==3.3.11`
-- **Chunk Configuration (`ts-0.24-v1`):** `chunk_max_chars = 1800`, `chunk_min_chars = 120`, `chunk_overlap_chars = 200` (used for fallback text/baseline only; AST units have 0 overlap)
-- **Memory Measurement Scopes (Reported Separately):**
-  - `peak_tracemalloc_mib`: Peak Python-traced heap allocations (`tracemalloc.get_traced_memory()[1]`) during the AST parse + chunk phase (excludes native Tree-sitter C heap and Python interpreter baseline).
-  - `peak_process_rss_mib`: OS-level peak process working set / RSS (`K32GetProcessMemoryInfo` on Windows; `resource.getrusage` on POSIX) across the benchmark process.
-- **Cold-Clone vs. Local Parse Separation:** Each of the 3 runs per repository performs a fresh shallow fetch of the pinned commit SHA into a clean temporary directory (network-bound `clone_ms` reported separately from CPU-bound `parse_and_chunk_ms` and PostgreSQL `db_persist_ms`).
+| Repository | Language | Commit SHA | Eligible Files | Indexed Chunks |
+| --- | --- | --- | ---: | ---: |
+| `gin-gonic/gin` | Go | `83c3daf63456e7c05774e27678c345cad2f11a8d` | 134 | 2,405 |
+| `pallets/click` | Python | `fb0a8e1a6283e5267478120a6cc0a01909fff3b0` | 231 | 2,008 |
+| `colinhacks/zod` | TypeScript | `43ef1883df72bf73116cd49c5f9e5be057a6ced1` | 691 | 7,393 |
+| **Total** | **3 languages** | — | **1,056** | **11,806** |
 
 ---
 
-## Measured Indexing Performance (Median of 3 Runs)
+## Phase 3 Evaluation Dataset (`benchmarks/eval_dataset.json`)
 
-Repositories are categorized (`small`, `medium`, `larger`) by **actual measured eligible source volume**, not assumed reputation:
+- **Version**: `1.0.0` — 69 manually verified questions (23 per repository), split into **21 development (`dev`)** queries (`18` answerable, `3` unanswerable) and **48 held-out (`held_out`)** evaluation queries (`45` answerable, `3` unanswerable).
+- **Categories (7)**: `symbol_lookup`, `implementation_location`, `behavioral_explanation`, `cross_file_relationship`, `configuration_validation`, `error_handling`, and `unanswerable`.
+- **Anti-contamination**: `held_out` queries were authored directly from inspected pinned source spans and were never tuned against.
+- **Span-Overlap Matching Rule**: A retrieved chunk matches a ground-truth span iff `chunk.file_path == span.file_path` and `min(chunk.end_line, span.end_line) >= max(chunk.start_line, span.start_line)`. Each ground-truth span is credited at most once for Recall@K and nDCG@10.
 
-| Tier | Repository & Pinned Commit | License | Lang | Eligible Files (Parsed / Skipped / Failed) | LOC | Source Bytes | Chunks / Symbols | Median Clone (ms) | Median Parse+Chunk (ms) | Median DB Persist (ms) | Median Total (ms) | Parse-and-Chunk Throughput (files/s · MB/s · lines/s) | End-to-End Throughput (files/s) | Peak Memory (`tracemalloc` / Process RSS) |
-| :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Small** | [`gin-gonic/gin`](https://github.com/gin-gonic/gin) (`83c3daf6`) | MIT | Go | 134 (134 / 2 / 0) | 31,866 | 923,732 | 2,394 / 1,711 | 2,235.85 (σ=366.81) | 642.89 (σ=355.05) | 576.06 (σ=80.53) | 4,316.76 (σ=1,119.05) | 208.43 · 1.44 MB/s · 49,567.1 | 31.04 | 6.18 MiB / 105.44 MiB |
-| **Medium** | [`pallets/click`](https://github.com/pallets/click) (`fb0a8e1a`) | BSD-3-Clause | Python | 231 (231 / 3 / 0) | 41,093 | 1,380,352 | 1,990 / 2,218 | 2,510.72 (σ=432.74) | 1,805.75 (σ=164.59) | 1,004.57 (σ=38.45) | 7,048.83 (σ=2,758.68) | 127.92 · 0.76 MB/s · 22,756.7 | 32.77 | 8.87 MiB / 115.48 MiB |
-| **Larger** | [`colinhacks/zod`](https://github.com/colinhacks/zod) (`43ef1883`) | MIT | TypeScript | 691 (691 / 57 / 0) | 132,530 | 5,601,821 | 7,328 / 2,955 | 7,496.17 (σ=5,887.29) | 5,577.40 (σ=1,723.28) | 1,450.97 (σ=492.40) | 19,583.09 (σ=7,402.15) | 123.89 · 1.00 MB/s · 23,761.9 | 35.29 | 16.20 MiB / 153.67 MiB |
-
-- **Determinism Verification:** All 3 runs for every repository produced identical **chunk UID digests** (`repeat_run_deterministic: true`) AND identical **full structural output digests** across all serialized files, chunks (text, offsets, metadata), and extracted symbols (`repeat_run_full_output_deterministic: true`).
-- **Explicit Throughput Definitions:**
-  - `Parse-and-Chunk Throughput = parsed_ok_files / (parse_and_chunk_ms / 1000)` (CPU-bound AST parsing + chunking only).
-  - `End-to-End Throughput = parsed_ok_files / (total_indexing_ms / 1000)` (includes cold network clone, file discovery, AST parse+chunk, and PostgreSQL persistence).
-
----
-
-## AST-Aware vs. Fixed-Size Baseline Chunking
-
-### Pre-Defined Eligibility & Oversized Rules
-
-- **Eligible Declarations (`<= 1,800` chars):** AST-extracted `function`, `async_function`, `method`, `async_method`, `class`, `interface`, `struct`, `type_alias`, and `enum` declarations whose UTF-8 span fits within `chunk_max_chars` (`<= 1,800` characters).
-- **Oversized Declarations (`> 1,800` chars) & Non-Declaration Symbols:**
-  - `gin-gonic/gin`: `1,711` extracted symbols = `1,518` eligible declarations + `38` oversized declarations (`1,556` total declarations) + `155` constants/variables.
-  - `pallets/click`: `2,218` extracted symbols = `1,969` eligible declarations + `117` oversized declarations (`2,086` total declarations) + `132` constants/variables.
-  - `colinhacks/zod`: `2,955` extracted symbols = `2,777` eligible declarations + `178` oversized declarations (`2,955` total declarations) + `0` constants/variables.
-  - Both **eligible declaration preservation** (`preserved / eligible`) and **overall declaration preservation** (`preserved / (eligible + oversized)`) are reported below.
-- **Interior Boundary Split Metric:** Percentage of chunk `start_byte`/`end_byte` boundaries strictly inside a file (`0 < boundary < len(file)`) that fall strictly inside an eligible declaration (`decl.start_byte < boundary < decl.end_byte`).
-
-### Measured Comparison (AST-Supported Files Only)
-
-| Repository | Eligible Decls / Total Decls (Oversized) | AST Preserved (Eligible / Overall) | Baseline Preserved (Eligible / Overall) | AST Splits Inside Decl | Baseline Splits Inside Decl | AST Chunks (Median / p95 chars) | Baseline Chunks (Median / p95 chars) | Chunk Time AST vs. Baseline (ms) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `gin-gonic/gin` | 1,518 / 1,556 (38) | **100.0%** / 97.56% (1,518) | 90.32% / 88.11% (1,371) | **0.0%** (0 / 4,425) | 67.86% (551 / 812) | 2,266 (194.5 / 1,093) | 510 (1,800 / 1,800) | 76.07 vs. 16.97 |
-| `pallets/click` | 1,969 / 2,086 (117) | **100.0%** / 94.39% (1,969) | 87.71% / 82.79% (1,727) | **0.0%** (0 / 3,298) | 60.61% (697 / 1,150) | 1,719 (446.0 / 1,731) | 700 (1,800 / 1,800) | 157.03 vs. 27.11 |
-| `colinhacks/zod` | 2,777 / 2,955 (178) | **100.0%** / 93.98% (2,777) | 93.52% / 87.88% (2,597) | **0.0%** (0 / 11,362) | 19.56% (783 / 4,004) | 6,171 (256.0 / 1,789) | 2,532 (1,800 / 1,800) | 345.64 vs. 70.79 |
-
----
-
-## Reproduction & Raw Outputs
-
-- Raw JSON: [`benchmarks/results/phase2_indexing_benchmark.json`](./results/phase2_indexing_benchmark.json)
-- Raw CSV: [`benchmarks/results/phase2_indexing_benchmark.csv`](./results/phase2_indexing_benchmark.csv)
-
-Reproduce with PostgreSQL running (`docker compose -f infrastructure/docker-compose.dev.yml up -d` and `alembic upgrade head`):
+## Reproducing Phase 3 Benchmarks
 
 ```bash
-# Windows PowerShell:
-backend\.venv\Scripts\python.exe benchmarks\run_phase2_benchmark.py --runs 3
+# Ensure PostgreSQL (pgvector) + Redis are running and migrated to head (`0003_phase3_embeddings_search`)
+docker compose -f infrastructure/docker-compose.dev.yml up -d
+cd backend && .venv/Scripts/alembic upgrade head && cd ..
 
-# Linux/macOS:
-backend/.venv/bin/python benchmarks/run_phase2_benchmark.py --runs 3
+# Run offline deterministic suite (zero API charges)
+backend/.venv/Scripts/python.exe benchmarks/run_phase3_benchmark.py \
+  --dataset benchmarks/eval_dataset.json \
+  --output-json benchmarks/results/phase3_retrieval_benchmark.json \
+  --output-csv benchmarks/results/phase3_retrieval_benchmark.csv
 
-# Parse-only (no Postgres persistence timing):
-backend/.venv/bin/python benchmarks/run_phase2_benchmark.py --runs 3 --no-db
+# Run live Gemini API verification against pallets/itsdangerous (requires GEMINI_API_KEY in .env)
+backend/.venv/Scripts/python.exe benchmarks/run_live_gemini_verification.py \
+  --generation-model gemini-3.5-flash-lite
 ```
+
+---
+
+## Measured Phase 3 Results (Post-Remediation, 2026-12-30)
+
+> [!IMPORTANT]
+> **Strict Separation of Test Doubles vs. Live Gemini AI:**
+> Sections 1–3 below use the offline `deterministic_test` provider (`deterministic_test` feature-hashing vectors and `gemini-helium-test-double`, `human_verified_semantic_correctness = false`) for reproducible CI regressions without paid charges. Live Google Gemini API measurements (`gemini-embedding-001` at `1536d`, `gemini-3.5-flash-lite`, plus direct `gemini-helium` probing) are reported separately in **Section 4**.
+
+### 1. Embedding Deduplication, Throughput & Storage Footprint (`deterministic_test`)
+
+| Repository | Eligible Chunks | Pass 1 Unique Inputs | Pass 1 Batch Requests | Pass 1 Elapsed (ms) | Pass 1 Throughput (chunks/s) | Pass 2 Warm Cache Hits | Pass 2 Provider Requests | Pass 2 Elapsed (ms) | Time Saved on Repeat (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `gin-gonic/gin` | 2,405 | 2,405 | 76 | 11,565.17 | 207.95 | 2,405 (100%) | 0 | 5,136.64 | 6,428.53 |
+| `pallets/click` | 2,008 | 2,008 | 63 | 8,779.71 | 228.71 | 2,008 (100%) | 0 | 4,008.19 | 4,771.52 |
+| `colinhacks/zod` | 7,393 | 7,393 | 232 | 36,180.31 | 204.34 | 7,393 (100%) | 0 | 15,089.49 | 21,090.82 |
+| **Total** | **11,806** | **11,806** | **371** | **56,525.19** | — | **11,806 (100%)** | **0** | **24,234.32** | **32,290.87** |
+
+- **Deduplication & Batching**: Batching reduced provider calls from `11,806` single-chunk calls to `371` calls. On warm re-embedding, cached content hashes achieved **100.0% cache hit rate (`11,806/11,806`)**, **`0` provider requests**, and **`32.29 s`** saved.
+
+### 2. Retrieval Optimization: Before-and-After (`held_out`, `n = 45` answerable queries)
+
+`EXPLAIN (ANALYZE, BUFFERS)` on `colinhacks/zod` (`7,393` chunks) identified the pre-remediation `2.33 s` hybrid p95 bottleneck: a correlated `EXISTS (SELECT 1 FROM symbols ...)` SubPlan ran per coarse candidate (~`9,992` probes / ~`43k` buffer hits), `word_similarity` evaluated full chunks across ~`6,667` coarse OR matches, and question stopwords (`Where`) plus file extensions (`.ts`) flooded `ts_or_query`. Refactoring [lexical.py](../backend/src/repolens_api/retrieval/lexical.py) into a materialized two-stage CTE (`matched_chunks` -> capped `top_pool` -> prefix `left(cc.source_text, 1200)` trigram/test-path scoring) improved both speed and precision:
+
+| Mode | Stage | Recall@5 | Recall@10 | MRR | nDCG@10 | Total Med (ms) | Total p95 (ms) | Failed (`R@10=0`) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lexical` | Pre-remediation (`v1`) | 0.4667 | 0.6444 | 0.3705 | 0.4256 | 515.38 | 2,268.49 | 13 |
+| `lexical` | **Post-remediation** | **0.8630** | **0.9074** | **0.8954** | **0.8855** | **162.45** | **521.61** | **1** |
+| `dense` (`hnsw`) | Pre-remediation (`v1`) | 0.5963 | 0.6407 | 0.4824 | 0.5099 | 71.92 | 108.60 | 13 |
+| `dense` (`hnsw`) | Post-remediation | 0.5963 | 0.6407 | 0.4824 | 0.5099 | **72.47** | **112.79** | 13 |
+| `dense_exact` | Post-remediation | 0.5963 | 0.6407 | 0.4824 | 0.5099 | 95.71 | 125.35 | 13 |
+| `hybrid` | Pre-remediation (`v1`) | 0.5852 | 0.7407 | 0.4633 | 0.5223 | 582.50 | 2,329.55 | 8 |
+| `hybrid` | **Post-remediation** | **0.7519** | **0.8852** | **0.6827** | **0.7141** | **230.60** | **620.84** | **2** |
+
+- **Optimized Lexical vs. Hybrid on Offline Held-Out Dataset**: On the current offline `held_out` dataset (`n = 45`, `deterministic_test` feature-hashing vectors), **optimized `lexical` retrieval outperforms `hybrid` retrieval across all reported metrics** (`Recall@5` `0.8630` vs. `0.7519`, `Recall@10` `0.9074` vs. `0.8852`, `MRR` `0.8954` vs. `0.6827`, `nDCG@10` `0.8855` vs. `0.7141`, median latency `162.45 ms` vs. `230.60 ms`, p95 `521.61 ms` vs. `620.84 ms`, and `1` vs. `2` failed queries). Because `deterministic_test` uses non-semantic feature hashing, fusing noisy dense ranks via RRF (`k=60`) dilutes strong lexical rankings. On the smaller `10`-question live Gemini `pallets/itsdangerous` check (`retrieval_live_10q` below), `hybrid` matched `lexical` (`Recall@5=1.0`, `Recall@10=1.0`, `MRR=1.0`, `nDCG@10=0.9933`), while `lexical` remained faster (`30.84 ms` vs. `560.38 ms` median).
+- **Latency Tradeoff**: Hybrid p95 fell **3.75x** (`2,329.55 ms` -> `620.84 ms`, repeat `653.26 ms`) and lexical p95 fell **4.35x** (`2,268.49 ms` -> `521.61 ms`), with remaining tail latency dominated by multi-term `OR` `tsvector` GIN postings and heap page reads on broad TypeScript/Go queries; snapshot isolation (`snapshot_id = :sid`) remained strict.
+- **Development Split (`dev`, `hybrid`, `n = 18` answerable)**: `Recall@5 = 0.6389`, `Recall@10 = 0.8333`, `MRR = 0.7068`, `nDCG@10 = 0.6643`, `median = 235.08 ms`, `p95 = 602.40 ms`, `2` failed queries. Pre-remediation baseline is preserved untouched in [phase3_baseline_v1.json](results/phase3_baseline_v1.json).
+- **HNSW vs. Exact Top-10 Overlap**: `1.0000` (100% overlap across all 48 held-out queries).
+- **Remaining Held-Out Failures (`hybrid`, `n = 2`)**: `click-eval-03` and `zod-eval-06`.
+
+### 3. RAG Answerability & Citation Quality (Before-and-After, Offline `deterministic_test`)
+
+**Confusion Matrix Positive-Class Definition (All Answerability Evaluations):**
+- **Positive class (`+`)**: `unanswerable` (`should_abstain = True`), with **predicted positive** = `abstained` (`insufficient_evidence = True`).
+- **Negative class (`-`)**: `answerable` (`should_abstain = False`), with **predicted negative** = `answered` (`insufficient_evidence = False`).
+- **Labels**: `TP` = unanswerable correctly abstained; `FN` = unanswerable mistakenly answered; `FP` = answerable mistakenly abstained; `TN` = answerable correctly answered.
+- **Single-Class Subsets**: Balanced accuracy (`0.5 * (TNR + TPR)`) and negative-class `answerable_accuracy` (`TNR`) are **Not Applicable (`N/A` / `null` in JSON)** on single-class subsets such as `rag_all_unanswerable` (`n = 6`, unanswerable only, `TP=6, FN=0, FP=0, TN=0`).
+
+| Metric | Pre-Remediation (`held_out`, `n=48`) | Post-Remediation (`held_out`, `n=48`) | Unanswerable-Only (`n=6`) | Balanced Eval (`answerability_eval.json`, `n=30`) |
+| --- | ---: | ---: | ---: | ---: |
+| Provider | `deterministic_test` | `deterministic_test` | `deterministic_test` | `deterministic_test` |
+| Structural Citation Validity | `1.0000 (96/96)` | `1.0000 (86/86)` | `1.0000 (0/0)` | `1.0000 (34/34)` |
+| Unsupported Claim Rate | `0.0000` | `0.0000` | `0.0000` | `0.0000` |
+| SSE Streaming Completion | `1.0000` | `1.0000` | `1.0000` | `1.0000` |
+| Citation Precision vs Ground Truth | `0.2778` | `0.3889` | `N/A` | `0.5000` |
+| Citation Recall vs Ground Truth | `0.4444` | `0.5630` | `N/A` | `0.8667` |
+| Abstention Recall (`TPR`, Unanswerables) | **`0.0000 (0/3)`** | **`1.0000 (3/3)`** | **`1.0000 (6/6)`** | **`0.8667 (13/15)`** |
+| Abstention Precision (`PPV`) | `0.0000` | `0.5000` | `1.0000` | `1.0000` |
+| Answerable Accuracy (`TNR`) | `1.0000 (45/45)` | `0.9333 (42/45)` | `N/A` (`0` answerable) | **`1.0000 (15/15)`** |
+| Balanced Accuracy (`0.5*(TNR+TPR)`) | `0.5000` | **`0.9667`** | `N/A` (single-class) | **`0.9333`** |
+| Confusion Matrix (`TP / FN / FP / TN`) | `0 / 3 / 0 / 45` | `3 / 0 / 3 / 42` | `6 / 0 / 0 / 0` | `13 / 2 / 0 / 15` |
+
+- **Balanced Answerability Breakdown (`benchmarks/answerability_eval.json`, `n=30`, offline)**: `answerable 15/15 (1.0)`, `unrelated_topic 3/3 (1.0)`, `nonexistent_symbol 3/3 (1.0)`, `unsupported_claim 3/3 (1.0)`, `ambiguous_question 3/3 (1.0)`, `misleading_premise 1/3 (0.3333)`. The 2 remaining misses (`ans-gin-10`, `ans-zod-10`) reference real repo filenames (`auth.go`, `coerce.ts`) and require semantic inspection by the generation model (verified at **100%** accuracy under live Gemini below).
+
+### 4. Live Gemini End-to-End Verification (`pallets/itsdangerous`, Commit `672971d`)
+
+Executed against real Google Gemini APIs (`benchmarks/run_live_gemini_verification.py`, full sanitized trace in [phase3_live_gemini_verification.json](results/phase3_live_gemini_verification.json)):
+
+- **Account & Dimension Validation**: `client.models.list()` confirmed access to `models/gemini-embedding-001`, `models/gemini-embedding-2`, `models/gemini-helium`, `models/gemini-3.5-flash-lite`, `models/gemini-4-hydrogen`, `models/gemini-4-neon`, and `models/gemini-4-carbon`. Query vectors measured exact `1536` dimensions (`L2 norm = 1.0`), and writing a `768d` vector into a `1536d` snapshot was rejected (`dimension_mismatch_rejected = true`).
+- **Live Error Paths**: Invalid embedding key -> `gemini_invalid_credentials` (`401`, redacted); invalid generation key via `_interactions_errors.BadRequestError` -> `gemini_invalid_credentials` (`401`, redacted); nonexistent generation model -> `gemini_model_unavailable` (`502`, `retryable = false`).
+- **Live Embedding (`gemini-embedding-001`, `1536d`)**: Pass 1 on `pallets/itsdangerous` (`200` chunks): `7` batch requests, `42,093` tokens, `\$0.006314`, `140.46 s` (including automatic backoff after free-tier `429 RESOURCE_EXHAUSTED` honoring `retryDelay`). Pass 2 warm repeat: **`200 / 200` cache hits (`100%`), `0` provider requests (`0.43 s`, `140.03 s` saved)**.
+- **Live Retrieval (`10` answerable queries)**:
+  - `lexical`: `R@5 = 1.0000`, `R@10 = 1.0000`, `MRR = 1.0000`, `nDCG@10 = 0.9933`, median `30.84 ms`, p95 `33.62 ms`.
+  - `dense` (`HNSW`): `R@5 = 0.9500`, `R@10 = 1.0000`, `MRR = 1.0000`, `nDCG@10 = 0.9924`, median `497.22 ms`, p95 `937.31 ms` (`1.0` top-10 overlap with `dense_exact`).
+  - `hybrid` (`RRF k=60`): **`R@5 = 1.0000`, `R@10 = 1.0000`, `MRR = 1.0000`, `nDCG@10 = 0.9933`**, median `560.38 ms`, p95 `1,260.23 ms`.
+- **Live Grounded Q&A & Streaming (`gemini-3.5-flash-lite` — development default, `n = 20` balanced: 10 unanswerable [`+`] + 10 answerable [`-`] across 5 failure classes)**:
+  - Completed `20 / 20` with `0` errors (`39,329` tokens), SSE streaming `4 / 4` cleanly (`retrieval -> delta -> citations -> done`).
+  - Structural Citation Validity: **`1.0000`**; Citation Precision vs Ground Truth: **`0.8167`** (`81.67%`); Citation Recall: **`1.0000`** (`100%`).
+  - Balanced Answerability (`20q`, positive class = `unanswerable`): **`answerable_accuracy (TNR) = 1.0000` (`10/10`)**, **`abstention_recall (TPR) = 1.0000` (`10/10`)**, **`abstention_precision (PPV) = 1.0000`**, **`balanced_accuracy = 1.0000`** (`TP=10, FN=0, FP=0, TN=10`), including both misleading-premise checks (`live-its-u09` & `live-its-u10`).
+  - **Observed Default-Model Latency & Model Configurability**: `gemini-3.5-flash-lite` was selected as the reliably tested development default (`REPOLENS_GEMINI_GENERATION_MODEL`, preserving configurability for `gemini-helium` and other compatible models), though free-tier live runs still exhibit wide tail latency: generation median `1,325.27 ms` (**p95 `20,120.79 ms`**), end-to-end median `2,010.81 ms` (**p95 `20,661.50 ms`**). Single-query RAG verification against `gemini-helium` succeeded in `10.22 s` (`146` tokens), while sustained `gemini-helium` runs on the free-tier key hit transient `503 UNAVAILABLE` / high-demand latency spikes (`>20–75 s`).
+- **AI-Agent-Performed Semantic Citation Audit ([manual_citation_review.json](manual_citation_review.json))**: Performed by an AI coding agent (`reviewer_type: "ai_agent"`, `independent_human_verified: false` — not an independent human verification), inspecting `15 / 15` representative live responses sentence-by-sentence against pinned `pallets/itsdangerous` source lines (`10` answerable + `5` unanswerable across all failure classes): **`15 / 15` passed structural provenance (`100%`) and `15 / 15` achieved agent-assessed semantic claim support (`0` unsupported claims)**.
+
+---
+
+## Phase 2 Ingestion & Chunking Baseline (`benchmarks/run_phase2_benchmark.py`)
+
+Run `python benchmarks/run_phase2_benchmark.py` for AST throughput and line-based vs Tree-sitter structural chunking comparison from Phase 2 (`v0.2.0`).
