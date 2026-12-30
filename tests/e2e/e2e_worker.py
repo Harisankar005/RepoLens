@@ -36,14 +36,30 @@ def _init_e2e_fixture(fixture_dir: Path) -> None:
         capture_output=True,
     )
     (fixture_dir / "src").mkdir(exist_ok=True)
+    (fixture_dir / "src" / "helper.py").write_text(
+        "import os\n\n"
+        "def normalize_path(path: str) -> str:\n"
+        "    return os.path.normpath(path)\n",
+        encoding="utf-8",
+    )
     (fixture_dir / "src" / "engine.py").write_text(
+        "from .helper import normalize_path\n\n"
         'class IndexEngine:\n    """Core engine."""\n\n'
-        "    def run(self, path: str) -> int:\n        return len(path)\n",
+        "    def run(self, path: str) -> int:\n"
+        "        cleaned = normalize_path(path)\n"
+        "        return len(cleaned)\n",
         encoding="utf-8",
     )
     (fixture_dir / "src" / "client.ts").write_text(
         "export interface RepoStatus { ready: boolean }\n"
         "export function checkStatus(): RepoStatus { return { ready: true }; }\n",
+        encoding="utf-8",
+    )
+    (fixture_dir / "src" / "api.ts").write_text(
+        'import { checkStatus, type RepoStatus } from "./client";\n\n'
+        "export function pollStatus(): RepoStatus {\n"
+        "  return checkStatus();\n"
+        "}\n",
         encoding="utf-8",
     )
     (fixture_dir / "README.md").write_text("# RepoLens E2E Sample\n", encoding="utf-8")

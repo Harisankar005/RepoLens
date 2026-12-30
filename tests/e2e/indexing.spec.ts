@@ -125,5 +125,22 @@ test.describe("Phase 2 Repository Ingestion & AST Indexing", () => {
     await expect(askPanel.getByText(/Insufficient Evidence/i).first()).toBeVisible({
       timeout: 15_000,
     });
+
+    // Explore Phase 4 Dependency Graph tab, switch to Impact Mode, and search nodes.
+    await detailSection.getByRole("tab", { name: /Dependency Graph/i }).click();
+    const graphPanel = detailSection.getByRole("tabpanel", { name: /Dependency Graph/i });
+    await expect(graphPanel.getByText("Graph Nodes")).toBeVisible({ timeout: 15_000 });
+    await expect(graphPanel.getByRole("img", { name: /Interactive dependency graph/i })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await graphPanel.getByLabel(/Search File or Symbol Node/i).fill("helper.py");
+    await graphPanel.getByRole("button", { name: /Find Node/i }).click();
+    await expect(graphPanel.getByText(/Matching Nodes/i)).toBeVisible({ timeout: 10_000 });
+    await graphPanel.getByRole("button", { name: /src\/helper\.py/i }).first().click();
+
+    await graphPanel.getByRole("button", { name: "Impact Mode" }).click();
+    await expect(graphPanel.getByText(/Static Blast Radius for/i)).toBeVisible({ timeout: 15_000 });
+    await expect(graphPanel.getByText(/Potential impact inferred from static AST/i)).toBeVisible();
   });
 });

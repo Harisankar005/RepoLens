@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App";
 import { AskCodebasePanel } from "../components/AskCodebasePanel";
+import { DependencyGraphPanel } from "../components/DependencyGraphPanel";
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -789,5 +790,254 @@ describe("RepoLens App", () => {
       expect(screen.getByText(/Verified claim without/i)).toBeInTheDocument();
     });
     expect(screen.queryByRole("button", { name: "[E99]" })).not.toBeInTheDocument();
+  });
+
+  it("renders DependencyGraphPanel with bounded neighborhood, impact mode, and cycle views", async () => {
+    const repoId = "44444444-4444-4444-4444-444444444444";
+    const snapId = "55555555-5555-5555-5555-555555555555";
+    const nodeCore = "66666666-6666-6666-6666-666666666661";
+    const nodeSvc = "66666666-6666-6666-6666-666666666662";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/graph/summary")) {
+          return new Response(
+            JSON.stringify({
+              repository_id: repoId,
+              snapshot_id: snapId,
+              commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+              total_nodes: 4,
+              total_edges: 3,
+              node_counts_by_type: { file: 2, symbol: 1, external_module: 1 },
+              edge_counts_by_type: { imports: 2, calls: 1 },
+              edge_counts_by_target_kind: { internal: 2, external: 1 },
+              resolution_counts: { resolved_internal: 2, resolved_external: 1 },
+              cycle_count: 1,
+              cyclic_node_count: 2,
+              top_depended_files: [
+                {
+                  id: nodeCore,
+                  node_key: "file:app/core.py",
+                  node_type: "file",
+                  label: "app/core.py",
+                  qualified_name: "app/core.py",
+                  language: "python",
+                  file_id: "f1",
+                  symbol_id: null,
+                  file_path: "app/core.py",
+                  start_line: 1,
+                  end_line: 20,
+                  is_external: false,
+                  is_unresolved: false,
+                  in_degree: 3,
+                  out_degree: 0,
+                  in_cycle: true,
+                  depth: 0,
+                  github_url: "https://github.com/o/r/blob/abc/app/core.py#L1-L20",
+                  metadata_json: {},
+                },
+              ],
+              top_depended_symbols: [],
+              languages: { python: 3 },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/graph/neighborhood")) {
+          return new Response(
+            JSON.stringify({
+              repository_id: repoId,
+              snapshot_id: snapId,
+              commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+              root_node: {
+                id: nodeCore,
+                node_key: "file:app/core.py",
+                node_type: "file",
+                label: "app/core.py",
+                qualified_name: "app/core.py",
+                language: "python",
+                file_id: "f1",
+                symbol_id: null,
+                file_path: "app/core.py",
+                start_line: 1,
+                end_line: 20,
+                is_external: false,
+                is_unresolved: false,
+                in_degree: 3,
+                out_degree: 0,
+                in_cycle: true,
+                depth: 0,
+                github_url: "https://github.com/o/r/blob/abc/app/core.py#L1-L20",
+                metadata_json: {},
+              },
+              nodes: [
+                {
+                  id: nodeCore,
+                  node_key: "file:app/core.py",
+                  node_type: "file",
+                  label: "app/core.py",
+                  qualified_name: "app/core.py",
+                  language: "python",
+                  file_id: "f1",
+                  symbol_id: null,
+                  file_path: "app/core.py",
+                  start_line: 1,
+                  end_line: 20,
+                  is_external: false,
+                  is_unresolved: false,
+                  in_degree: 3,
+                  out_degree: 0,
+                  in_cycle: true,
+                  depth: 0,
+                  github_url: "https://github.com/o/r/blob/abc/app/core.py#L1-L20",
+                  metadata_json: {},
+                },
+                {
+                  id: nodeSvc,
+                  node_key: "file:app/service.py",
+                  node_type: "file",
+                  label: "app/service.py",
+                  qualified_name: "app/service.py",
+                  language: "python",
+                  file_id: "f2",
+                  symbol_id: null,
+                  file_path: "app/service.py",
+                  start_line: 1,
+                  end_line: 30,
+                  is_external: false,
+                  is_unresolved: false,
+                  in_degree: 0,
+                  out_degree: 1,
+                  in_cycle: false,
+                  depth: 1,
+                  github_url: "https://github.com/o/r/blob/abc/app/service.py#L1-L30",
+                  metadata_json: {},
+                },
+              ],
+              edges: [
+                {
+                  id: "e1",
+                  edge_uid: "uid-1",
+                  source_node_id: nodeSvc,
+                  target_node_id: nodeCore,
+                  source_label: "app/service.py",
+                  target_label: "app/core.py",
+                  source_file_path: "app/service.py",
+                  target_file_path: "app/core.py",
+                  source_symbol_id: null,
+                  target_symbol_id: null,
+                  edge_type: "imports",
+                  target_kind: "internal",
+                  resolution_status: "resolved_internal",
+                  confidence: 1.0,
+                  target_identifier: ".core",
+                  source_start_line: 1,
+                  source_end_line: 1,
+                  evidence_excerpt: "from .core import hash_value",
+                  in_cycle: false,
+                  source_github_url: "https://github.com/o/r/blob/abc/app/service.py#L1-L1",
+                  metadata_json: {},
+                },
+              ],
+              depth: 2,
+              direction: "both",
+              truncated: true,
+              truncation_reason: "Node limit reached.",
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/graph/impact")) {
+          return new Response(
+            JSON.stringify({
+              repository_id: repoId,
+              snapshot_id: snapId,
+              commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+              target_node: {
+                id: nodeCore,
+                node_key: "file:app/core.py",
+                node_type: "file",
+                label: "app/core.py",
+                qualified_name: "app/core.py",
+                language: "python",
+                file_id: "f1",
+                symbol_id: null,
+                file_path: "app/core.py",
+                start_line: 1,
+                end_line: 20,
+                is_external: false,
+                is_unresolved: false,
+                in_degree: 3,
+                out_degree: 0,
+                in_cycle: true,
+                depth: 0,
+                github_url: null,
+                metadata_json: {},
+              },
+              max_depth: 3,
+              direct_dependents_count: 1,
+              transitive_dependents_count: 0,
+              affected_file_count: 1,
+              total_internal_files: 2,
+              blast_radius_ratio: 1.0,
+              truncated: false,
+              direct_dependents: [
+                {
+                  id: nodeSvc,
+                  node_key: "file:app/service.py",
+                  node_type: "file",
+                  label: "app/service.py",
+                  qualified_name: "app/service.py",
+                  language: "python",
+                  file_id: "f2",
+                  symbol_id: null,
+                  file_path: "app/service.py",
+                  start_line: 1,
+                  end_line: 30,
+                  is_external: false,
+                  is_unresolved: false,
+                  in_degree: 0,
+                  out_degree: 1,
+                  in_cycle: false,
+                  depth: 1,
+                  github_url: null,
+                  metadata_json: {},
+                },
+              ],
+              transitive_dependents: [],
+              edges: [],
+              disclaimer: "Potential impact inferred from static AST dependencies.",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("{}", { status: 404 });
+      }),
+    );
+
+    render(
+      <DependencyGraphPanel
+        repoId={repoId}
+        snapshotId={snapId}
+        languages={[{ language: "python", file_count: 2, line_count: 50, total_bytes: 500 }]}
+        refreshToken={0}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Focus: app\/core\.py/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Bounded View:/i)).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /Interactive dependency graph/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Impact Mode" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Static Blast Radius for/i)).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(/Potential impact inferred from static AST dependencies/i),
+    ).toBeInTheDocument();
   });
 });
