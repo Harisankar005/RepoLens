@@ -43,8 +43,11 @@ Each phase is built strictly incrementally and verified against real running ser
 - [x] Bounded, snapshot-isolated graph context integration in RAG Q&A preserving Phase 3 sufficiency and citation verification gates
 - [x] Reproducible Phase 4 synthetic, independent 5-language, stratified real-repo sample, synthetic scale, and graph-RAG benchmark harness (`benchmarks/run_phase4_benchmark.py`) and full unit/integration/E2E/Docker verification
 
-## Phase 5: Incremental Sync, Multi-Repo Scale & Hardening (Planned)
+## Phase 5: Incremental Sync, Webhooks & Hardening (Complete — PR #4 Pending Review)
 
-- [ ] Incremental Git diff ingestion and webhook-triggered selective re-embedding
-- [ ] Multi-repository workspace search and quota/tenant governance
-- [ ] Production observability dashboards and automated benchmark regression gates
+- [x] Commit-aware incremental Git indexing (`git diff --name-status -M -z`, ancestor verification, unchanged file/chunk/AST-hint/embedding reuse, full graph resolver & SCC recomputation, explicit full-rebuild fallbacks)
+- [x] Atomic snapshot publication, retention pin protection (`snapshot_retention_pins` preserving `snapshots` immutability trigger), configurable snapshot retention cleanup, and fast `no_change` completion path
+- [x] Signed GitHub push/ping webhook ingestion (`POST /api/v1/webhooks/github` with constant-time `X-Hub-Signature-256`, canonical URL lookup, delivery deduplication, out-of-order rejection, and queued-job coalescing)
+- [x] Unified Phase 5 UI: incremental vs. full-rebuild triggers, commit/snapshot selector scoping Files/Symbols/Graph/Search/Ask/Embeddings, incremental diff & reuse metrics, and `History & Webhooks` management tab
+- [x] Hardening & observability: `api_max_request_bytes` / `webhook_max_payload_bytes` caps, security headers middleware, `GET /api/v1/system/metrics`, container healthchecks + `stop_grace_period`, and explicit local/single-user deployment boundary
+- [x] Reproducible Phase 5 full vs. incremental + logical equivalence benchmark suite (`benchmarks/run_phase5_benchmark.py`) and full unit/integration/E2E/Docker verification

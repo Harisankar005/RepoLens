@@ -200,3 +200,50 @@ Measured on Windows 11 (`Python 3.12.7`, `16` CPUs, peak process RSS `479.72 MiB
 ## Phase 2 Ingestion & Chunking Baseline (`benchmarks/run_phase2_benchmark.py`)
 
 Run `python benchmarks/run_phase2_benchmark.py` for AST throughput and line-based vs Tree-sitter structural chunking comparison from Phase 2 (`v0.2.0`).
+
+---
+
+## Measured Phase 5 Incremental Indexing, Webhook & Equivalence Results (`2026-12-30`)
+
+Reproducible via:
+
+```bash
+cd backend && .venv/Scripts/alembic upgrade head && cd ..
+backend/.venv/Scripts/python.exe benchmarks/run_phase5_benchmark.py \
+  --runs 5 \
+  --live-gemini \
+  --output-json benchmarks/results/phase5_incremental_benchmark.json \
+  --output-csv benchmarks/results/phase5_incremental_benchmark.csv
+```
+
+> [!IMPORTANT]
+> **Strict Separation of Test Doubles vs. Live Gemini AI:**
+> All multi-run scenario benchmarks below use the offline `deterministic_test` provider (`0` paid API charges). The optional bounded live regression check uses `gemini-3.5-flash-lite` in `lexical_rag_only` mode (`1,087` tokens total) on a 1-file fixture and does not substitute for large-scale human evaluation.
+
+### 1. Logical Equivalence Verification (`all_passed = true`, `8 / 8` Checks Passed, `0` Failures)
+
+Every incremental or fallback run at target commit $T$ was canonicalized across sorted `files`, `code_chunks`, `symbols`, `graph_nodes`, and `graph_edges` (excluding per-snapshot UUIDs/timestamps) and asserted identical to a cold `full` rebuild at $T$:
+
+- **Synthetic Scenarios (`62`-file polyglot corpus)**: `one_file_modification`, `multi_file_modification`, `added_and_deleted_files`, `file_renames`, `dependency_and_module_config_change`, `no_change_update`, and `non_ancestor_commit_fallback` (`history_unavailable` -> explicit `full` fallback) — **7 / 7 canonically equivalent**.
+- **Pinned Real-Repository Commit Pair (`pallets/itsdangerous`, `73ad98e8629e67a85bf47a525aa7e5c8489e447c` -> `672971d66a2ef9f85151e53283113f33d642dabd`)**: **`42` reused / `7` reparsed files** (`49` total files, `197` chunks, `169` symbols, `289` graph nodes, `463` graph edges) — **canonically equivalent (`equivalent = true`)**.
+
+### 2. Full vs. Incremental Indexing Scenarios (`deterministic_test`, `5` Runs/Scenario on `62`-File Corpus)
+
+| Scenario | Full Med (ms) | Full p95 (ms) | Inc Med (ms) | Inc p95 (ms) | Files Reused / Reparsed | Chunks Reused / Recomputed | Emb Req (`Full -> Inc`) | Emb Cache Hit Rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `one_file_modification` | `2,312.55` | `2,604.96` | `2,902.13` | `3,009.15` | `61 / 1` | `120 / 2` | `4 -> 1` | `0.9918` (`121` hits) |
+| `multi_file_modification` | `1,941.70` | — | `2,673.59` | — | `58 / 4` | `114 / 8` | `4 -> 1` | `0.9672` (`118` hits) |
+| `added_and_deleted_files` | `1,826.38` | — | `2,499.04` | — | `61 / 2` (`63` total) | `120 / 4` | `4 -> 1` | `0.9677` (`120` hits) |
+| `file_renames` | `2,084.79` | — | `2,693.93` | — | `61 / 1` | `120 / 2` | `4 -> 1` | `0.9836` (`120` hits) |
+| `dependency_and_module_config_change` | `1,867.29` | — | `2,464.20` | — | `60 / 2` | `119 / 3` | `4 -> 1` | `0.9836` (`120` hits) |
+| `no_change_update` | `1,873.52` | — | **`864.17`** | `880.29` | **`62 / 0`** | **`122 / 0`** | **`4 -> 0`** | **`1.0000`** |
+| `non_ancestor_commit_fallback` | `1,344.35` | — | `1,730.19` | — | Fallback (`history_unavailable`, effective `full`) | — | — | — |
+| `cancellation_and_interrupted_update` | — | — | `15.99` (`1` run) | — | Cancelled cleanly | — | — | — |
+
+- **Cancellation Integrity**: `prior_snapshot_preserved = true`, `final_status = "cancelled"`.
+- **Signed Webhook-to-Ready Latency (`5` runs)**: Median **`1,758.26 ms`**, p95 **`1,997.37 ms`**.
+- **PostgreSQL Storage Footprint**: `1,646,657,536` bytes (`1,570.38 MiB`) cumulative across all 8 tables (`snapshots`, `files`, `code_chunks`, `symbols`, `chunk_embeddings`, `graph_nodes`, `graph_edges`, `webhook_deliveries`) in the benchmark dev database.
+- **Honest Speedup Qualification**: On this small 62-file corpus, `no_change_update` achieved a **`2.17x`** wall-clock speedup (`1,873.52 ms` -> `864.17 ms`) and all single/multi-file change scenarios eliminated **75% (`4 -> 1`)** of embedding batch requests with **96.7%–99.2%** embedding cache hits and **93.5%–98.4%** file reuse. However, total wall-clock time for modified small-repo commits (`2,464–2,902 ms`) exceeded cold rebuilds (`1,826–2,313 ms`) due to immutable snapshot persistence, shallow Git diff checks, base snapshot hydration, and full resolver/SCC graph recomputation.
+- **Bounded Live Gemini Regression Check (`gemini-3.5-flash-lite`, `lexical_rag_only`)**: `answerable_verified = true` (`verified`), `unanswerable_abstained = true` (`insufficient_evidence`), `total_tokens = 1,087`.
+
+Full raw machine-readable output: [phase5_incremental_benchmark.json](results/phase5_incremental_benchmark.json) and [phase5_incremental_benchmark.csv](results/phase5_incremental_benchmark.csv).
