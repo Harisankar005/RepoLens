@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useId, useState } from "react";
-import { AlertTriangle, Code2, ExternalLink, FileCode2, Layers } from "lucide-react";
+import {
+  AlertTriangle,
+  Code2,
+  Cpu,
+  ExternalLink,
+  FileCode2,
+  Layers,
+  Loader2,
+  MessageSquareText,
+  Search,
+} from "lucide-react";
 
 import {
   getRepositoryDetail,
@@ -9,6 +19,14 @@ import {
   type RepositoryDetailResponse,
   type SymbolItem,
 } from "../api/repositories";
+import {
+  cancelEmbeddingJob,
+  type EmbeddingStatusResponse,
+  getEmbeddingStatus,
+  triggerRepositoryEmbedding,
+} from "../api/retrieval";
+import { AskCodebasePanel } from "./AskCodebasePanel";
+import { CodeSearchPanel } from "./CodeSearchPanel";
 import { StatusBadge } from "./StatusBadge";
 
 interface RepositoryDetailPanelProps {
@@ -28,10 +46,17 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
   const headingId = useId();
   const filesTabId = useId();
   const symbolsTabId = useId();
+  const searchTabId = useId();
+  const askTabId = useId();
 
   const [detail, setDetail] = useState<RepositoryDetailResponse | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"files" | "symbols">("files");
+  const [activeTab, setActiveTab] = useState<"files" | "symbols" | "search" | "ask">("files");
+
+  // Embedding status state
+  const [embeddingStatus, setEmbeddingStatus] = useState<EmbeddingStatusResponse | null>(null);
+  const [embeddingActionPending, setEmbeddingActionPending] = useState(false);
+  const [embeddingActionError, setEmbeddingActionError] = useState<string | null>(null);
 
   // Files state
   const [files, setFiles] = useState<IndexedFileItem[]>([]);
@@ -66,11 +91,70 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
     [repoId],
   );
 
+  const loadEmbeddingStatus = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const res = await getEmbeddingStatus(repoId, undefined, signal);
+        setEmbeddingStatus(res);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      }
+    },
+    [repoId],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     void loadDetail(controller.signal);
+    void loadEmbeddingStatus(controller.signal);
     return () => controller.abort();
-  }, [loadDetail, refreshToken]);
+  }, [loadDetail, loadEmbeddingStatus, refreshToken]);
+
+  const embeddingJobActive =
+    embeddingStatus?.latest_job?.status === "queued" ||
+    embeddingStatus?.latest_job?.status === "running";
+
+  useEffect(() => {
+    if (!embeddingJobActive) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void loadEmbeddingStatus(controller.signal);
+    }, 1500);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [embeddingJobActive, loadEmbeddingStatus]);
+
+  async function handleStartEmbedding() {
+    setEmbeddingActionPending(true);
+    setEmbeddingActionError(null);
+    try {
+      await triggerRepositoryEmbedding(repoId);
+      await loadEmbeddingStatus();
+    } catch (err) {
+      setEmbeddingActionError(
+        err instanceof Error ? err.message : "Failed to start embedding job.",
+      );
+    } finally {
+      setEmbeddingActionPending(false);
+    }
+  }
+
+  async function handleCancelEmbedding(jobId: string) {
+    setEmbeddingActionPending(true);
+    setEmbeddingActionError(null);
+    try {
+      await cancelEmbeddingJob(jobId);
+      await loadEmbeddingStatus();
+    } catch (err) {
+      setEmbeddingActionError(
+        err instanceof Error ? err.message : "Failed to cancel embedding job.",
+      );
+    } finally {
+      setEmbeddingActionPending(false);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -296,12 +380,94 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             </div>
           )}
 
-          {/* Accessible Tabs for Files Explorer & Symbols Explorer */}
+          {embeddingStatus && (
+            <div className="surface-muted mt-5 rounded-lg p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Cpu className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                    <h3 className="text-sm font-semibold">Embedding Readiness</h3>
+                    <StatusBadge status={embeddingStatus.embedding_status} />
+                  </div>
+                  <p className="text-secondary mt-1 font-mono text-xs">
+                    Model: {embeddingStatus.model_name} ({embeddingStatus.dimensions}d ·{" "}
+                    {embeddingStatus.config_version}) · {embeddingStatus.embedded_chunks}/
+                    {embeddingStatus.total_chunks} chunks embedded
+                  </p>
+                  {embeddingStatus.latest_job && (
+                    <p className="text-secondary mt-0.5 font-mono text-xs">
+                      Unique inputs: {embeddingStatus.latest_job.unique_inputs} · Cache hits:{" "}
+                      {embeddingStatus.latest_job.cache_hits} · Requests:{" "}
+                      {embeddingStatus.latest_job.provider_requests} · Tokens:{" "}
+                      {embeddingStatus.latest_job.total_tokens}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {embeddingJobActive && embeddingStatus.latest_job ? (
+                    <button
+                      type="button"
+                      disabled={embeddingActionPending}
+                      onClick={() => void handleCancelEmbedding(embeddingStatus.latest_job!.id)}
+                      className="surface-card inline-flex min-h-10 items-center gap-1.5 rounded-md border border-rose-500/40 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-400"
+                    >
+                      <span>Cancel Embedding</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={
+                        embeddingActionPending ||
+                        !embeddingStatus.indexing_ready ||
+                        embeddingStatus.embedding_ready
+                      }
+                      onClick={() => void handleStartEmbedding()}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-md bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-50 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+                    >
+                      {embeddingActionPending && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      )}
+                      <span>
+                        {embeddingStatus.embedding_ready
+                          ? "Embeddings Up to Date"
+                          : embeddingStatus.embedding_status === "partial" ||
+                              embeddingStatus.embedding_status === "failed"
+                            ? "Resume Embeddings"
+                            : "Generate Embeddings"}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {embeddingJobActive && embeddingStatus.total_chunks > 0 && (
+                <progress
+                  className="mt-3 h-2 w-full"
+                  max={Math.max(1, embeddingStatus.total_chunks)}
+                  value={embeddingStatus.embedded_chunks}
+                  aria-label="Embedding generation progress"
+                />
+              )}
+
+              {(embeddingActionError || embeddingStatus.last_error_message) && (
+                <div
+                  role="alert"
+                  className="mt-2.5 flex items-start gap-2 text-xs text-rose-700 dark:text-rose-400"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{embeddingActionError ?? embeddingStatus.last_error_message}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Accessible Tabs for Files, Symbols, Code Search & Ask Codebase */}
           <div className="mt-6">
             <div
               role="tablist"
-              aria-label="Snapshot explorers"
-              className="flex gap-1 border-b border-current/15"
+              aria-label="Snapshot explorers and RAG tools"
+              className="flex gap-1 overflow-x-auto border-b border-current/15"
             >
               <button
                 type="button"
@@ -311,8 +477,9 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 onClick={() => setActiveTab("files")}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowRight") setActiveTab("symbols");
+                  if (e.key === "ArrowLeft") setActiveTab("ask");
                 }}
-                className="inline-flex min-h-11 items-center gap-2 px-4 py-2 text-sm font-semibold"
+                className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
                 <FileCode2 className="h-4 w-4" aria-hidden="true" />
                 <span>Files ({filesTotal})</span>
@@ -325,11 +492,42 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 onClick={() => setActiveTab("symbols")}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowLeft") setActiveTab("files");
+                  if (e.key === "ArrowRight") setActiveTab("search");
                 }}
-                className="inline-flex min-h-11 items-center gap-2 px-4 py-2 text-sm font-semibold"
+                className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
                 <Code2 className="h-4 w-4" aria-hidden="true" />
                 <span>Symbols ({symbolsTotal})</span>
+              </button>
+              <button
+                type="button"
+                id={searchTabId}
+                role="tab"
+                aria-selected={activeTab === "search"}
+                onClick={() => setActiveTab("search")}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") setActiveTab("symbols");
+                  if (e.key === "ArrowRight") setActiveTab("ask");
+                }}
+                className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
+              >
+                <Search className="h-4 w-4" aria-hidden="true" />
+                <span>Code Search</span>
+              </button>
+              <button
+                type="button"
+                id={askTabId}
+                role="tab"
+                aria-selected={activeTab === "ask"}
+                onClick={() => setActiveTab("ask")}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") setActiveTab("search");
+                  if (e.key === "ArrowRight") setActiveTab("files");
+                }}
+                className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
+              >
+                <MessageSquareText className="h-4 w-4" aria-hidden="true" />
+                <span>Ask Codebase</span>
               </button>
             </div>
 
@@ -592,6 +790,28 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Code Search Tab Panel */}
+            <div role="tabpanel" aria-labelledby={searchTabId} hidden={activeTab !== "search"}>
+              <CodeSearchPanel
+                repoId={repoId}
+                languages={languages}
+                embeddingStatus={embeddingStatus}
+              />
+            </div>
+
+            {/* Ask Codebase RAG Tab Panel */}
+            <div role="tabpanel" aria-labelledby={askTabId} hidden={activeTab !== "ask"}>
+              <AskCodebasePanel
+                repoId={repoId}
+                repoOwner={repository.owner}
+                repoName={repository.name}
+                languages={languages}
+                files={files}
+                symbols={symbols}
+                embeddingStatus={embeddingStatus}
+              />
             </div>
           </div>
         </>

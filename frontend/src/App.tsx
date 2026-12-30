@@ -158,9 +158,9 @@ export function App() {
             RepoLens Control Plane
           </h1>
           <p className="text-secondary mt-1 max-w-3xl text-sm">
-            AST-aware codebase intelligence engine. Submit public GitHub repositories for isolated
-            shallow cloning, Tree-sitter AST parsing, deterministic structural chunking, and live
-            file &amp; symbol exploration.
+            AST-aware codebase intelligence engine. Index public GitHub repositories, generate
+            Gemini vector embeddings, run RRF hybrid code search, and ask grounded questions with
+            verified source citations.
           </p>
         </div>
 
@@ -202,7 +202,8 @@ export function App() {
       </main>
 
       <footer className="mx-auto w-full max-w-6xl px-6 py-6 text-xs text-secondary">
-        RepoLens · Open-Source Codebase Intelligence · Phase 2 Repository Ingestion &amp; AST Indexing
+        RepoLens · Open-Source Codebase Intelligence · Phase 3 Hybrid Retrieval &amp;
+        Citation-Backed RAG
       </footer>
     </div>
   );

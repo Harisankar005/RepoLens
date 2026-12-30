@@ -311,4 +311,336 @@ describe("RepoLens App", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(/Only public https:\/\/github\.com/i);
     });
   });
+
+  it("supports embedding readiness, code search, streaming Q&A, and clickable source citations", async () => {
+    const repoId = "11111111-1111-1111-1111-111111111111";
+    const snapId = "22222222-2222-2222-2222-222222222222";
+    const chunkId = "44444444-4444-4444-4444-444444444444";
+
+    const repoSummary = {
+      id: repoId,
+      canonical_url: "https://github.com/pallets/flask",
+      owner: "pallets",
+      name: "flask",
+      default_branch: "main",
+      latest_snapshot_id: snapId,
+      latest_snapshot: {
+        id: snapId,
+        repository_id: repoId,
+        commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+        branch_or_ref: "main",
+        status: "completed",
+        parser_config_version: "ts-0.24-v1",
+        chunk_config: { max_chars: 1800 },
+        file_count: 1,
+        skipped_file_count: 0,
+        failed_file_count: 0,
+        chunk_count: 1,
+        symbol_count: 1,
+        total_source_bytes: 200,
+        clone_duration_ms: 100,
+        parse_duration_ms: 50,
+        persist_duration_ms: 20,
+        started_at: "2026-12-30T00:00:00Z",
+        completed_at: "2026-12-30T00:00:01Z",
+        created_at: "2026-12-30T00:00:00Z",
+      },
+      latest_job: null,
+      created_at: "2026-12-30T00:00:00Z",
+      updated_at: "2026-12-30T00:00:01Z",
+    };
+
+    const sseBody = new ReadableStream({
+      start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(
+          enc.encode(
+            `event: retrieval\ndata: ${JSON.stringify({
+              repository_id: repoId,
+              snapshot_id: snapId,
+              commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+              mode: "hybrid",
+              retrieval_ms: 12.5,
+              chunks: [
+                {
+                  evidence_id: "E1",
+                  chunk_id: chunkId,
+                  file_path: "src/flask/app.py",
+                  language: "python",
+                  chunk_type: "class",
+                  qualified_name: "Flask",
+                  start_line: 10,
+                  end_line: 20,
+                  dense_rank: 1,
+                  dense_score: 0.91,
+                  lexical_rank: 1,
+                  lexical_score: 1.5,
+                  rrf_score: 0.0328,
+                  fused_rank: 1,
+                  retrieval_sources: ["dense", "lexical"],
+                  github_url:
+                    "https://github.com/pallets/flask/blob/abcdef1234567890abcdef1234567890abcdef12/src/flask/app.py#L10-L20",
+                },
+              ],
+            })}\n\n`,
+          ),
+        );
+        controller.enqueue(
+          enc.encode(`event: delta\ndata: ${JSON.stringify({ text: "Flask defines the WSGI app [E1]." })}\n\n`),
+        );
+        controller.enqueue(
+          enc.encode(
+            `event: citations\ndata: ${JSON.stringify({
+              citations: [
+                {
+                  evidence_id: "E1",
+                  chunk_id: chunkId,
+                  snapshot_id: snapId,
+                  repository_id: repoId,
+                  commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+                  file_path: "src/flask/app.py",
+                  language: "python",
+                  qualified_name: "Flask",
+                  start_line: 10,
+                  end_line: 20,
+                  source_excerpt: "class Flask:\n    pass",
+                  github_url:
+                    "https://github.com/pallets/flask/blob/abcdef1234567890abcdef1234567890abcdef12/src/flask/app.py#L10-L20",
+                },
+              ],
+              insufficient_evidence: false,
+              grounding_status: "verified",
+              repair_applied: false,
+            })}\n\n`,
+          ),
+        );
+        controller.enqueue(
+          enc.encode(
+            `event: done\ndata: ${JSON.stringify({
+              answer: "Flask defines the WSGI app [E1].",
+              insufficient_evidence: false,
+              grounding_status: "verified",
+              repair_applied: false,
+              model_name: "gemini-helium",
+              usage: { input_tokens: 100, output_tokens: 15, total_tokens: 115, reported_by_provider: true },
+              latency_ms: { retrieval_ms: 12.5, generation_ms: 80.0, total_ms: 92.5 },
+            })}\n\n`,
+          ),
+        );
+        controller.close();
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return jsonResponse({ status: "ok", service: "RepoLens", version: "0.3.0", phase: "p3", timestamp: "2026-12-30T00:00:00Z" });
+        }
+        if (url.endsWith("/ready")) {
+          return jsonResponse({ status: "ready", service: "RepoLens", version: "0.3.0", timestamp: "2026-12-30T00:00:00Z", checks: {} });
+        }
+        if (url.endsWith("/api/v1/system/info")) {
+          return jsonResponse({
+            service: "RepoLens",
+            version: "0.3.0",
+            phase: "phase-3-hybrid-retrieval-rag",
+            environment: "test",
+            targets: { postgres: "localhost:5432/repolens", redis: "localhost:6379/0" },
+            integrations: { gemini_api_key_configured: true, github_token_configured: false },
+            capabilities: [],
+          });
+        }
+        if (url.includes(`/api/v1/repositories/${repoId}/embedding-status`)) {
+          return jsonResponse({
+            repository_id: repoId,
+            indexing_ready: true,
+            latest_snapshot_id: snapId,
+            snapshot_id: snapId,
+            commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+            embedding_ready: true,
+            embedding_status: "ready",
+            provider_name: "gemini",
+            model_name: "gemini-embedding-001",
+            dimensions: 1536,
+            config_version: "emb-v1",
+            total_chunks: 1,
+            embedded_chunks: 1,
+            last_error_code: null,
+            last_error_message: null,
+            ready_at: "2026-12-30T00:00:02Z",
+            latest_job: null,
+          });
+        }
+        if (url.includes(`/api/v1/repositories/${repoId}/search`)) {
+          return jsonResponse({
+            repository_id: repoId,
+            snapshot_id: snapId,
+            commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+            mode: "hybrid",
+            vector_search_mode: "hnsw",
+            rrf_k: 60,
+            model_name: "gemini-embedding-001",
+            dimensions: 1536,
+            config_version: "emb-v1",
+            query_embedding_ms: 4.0,
+            dense_db_ms: 2.0,
+            lexical_db_ms: 1.5,
+            fusion_ms: 0.2,
+            total_ms: 7.7,
+            dense_candidate_count: 1,
+            lexical_candidate_count: 1,
+            hnsw_fallback_used: false,
+            items: [
+              {
+                chunk_id: chunkId,
+                snapshot_id: snapId,
+                file_id: "f1",
+                file_path: "src/flask/app.py",
+                language: "python",
+                chunk_type: "class",
+                qualified_name: "Flask",
+                start_line: 10,
+                end_line: 20,
+                source_text: "class Flask:\n    pass",
+                char_count: 21,
+                dense_rank: 1,
+                dense_score: 0.91,
+                lexical_rank: 1,
+                lexical_score: 1.5,
+                lexical_ts_score: 0.5,
+                lexical_trgm_score: 0.4,
+                lexical_exact_match: true,
+                rrf_score: 0.0328,
+                fused_rank: 1,
+                retrieval_sources: ["dense", "lexical"],
+                github_url: "https://github.com/pallets/flask/blob/abcdef1234567890abcdef1234567890abcdef12/src/flask/app.py#L10-L20",
+              },
+            ],
+          });
+        }
+        if (url.includes(`/api/v1/repositories/${repoId}/ask/stream`)) {
+          return new Response(sseBody, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        if (url.includes(`/api/v1/repositories/${repoId}/chunks/${chunkId}`)) {
+          return jsonResponse({
+            chunk_id: chunkId,
+            snapshot_id: snapId,
+            repository_id: repoId,
+            commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+            file_id: "f1",
+            file_path: "src/flask/app.py",
+            language: "python",
+            chunk_type: "class",
+            qualified_name: "Flask",
+            start_line: 10,
+            end_line: 11,
+            source_text: "class Flask:\n    pass",
+            context_before: "# header",
+            context_after: "# footer",
+            context_start_line: 9,
+            context_end_line: 12,
+            github_url: "https://github.com/pallets/flask/blob/abcdef1234567890abcdef1234567890abcdef12/src/flask/app.py#L10-L11",
+          });
+        }
+        if (url.includes(`/api/v1/repositories/${repoId}/files`)) {
+          return jsonResponse({
+            snapshot_id: snapId,
+            items: [
+              {
+                id: "f1",
+                snapshot_id: snapId,
+                path: "src/flask/app.py",
+                language: "python",
+                size_bytes: 200,
+                content_sha256: "0123456789abcdef",
+                line_count: 20,
+                parse_status: "parsed_ast",
+                parse_error: null,
+                created_at: "2026-12-30T00:00:00Z",
+              },
+            ],
+            total: 1,
+            limit: 25,
+            offset: 0,
+          });
+        }
+        if (url.includes(`/api/v1/repositories/${repoId}/symbols`)) {
+          return jsonResponse({
+            snapshot_id: snapId,
+            items: [
+              {
+                id: "s1",
+                snapshot_id: snapId,
+                file_id: "f1",
+                file_path: "src/flask/app.py",
+                language: "python",
+                name: "Flask",
+                qualified_name: "Flask",
+                symbol_type: "class",
+                scope: null,
+                signature: "class Flask",
+                docstring: null,
+                start_line: 10,
+                end_line: 20,
+                start_byte: 0,
+                end_byte: 21,
+                metadata: {},
+                created_at: "2026-12-30T00:00:00Z",
+              },
+            ],
+            total: 1,
+            limit: 25,
+            offset: 0,
+          });
+        }
+        if (url.endsWith(`/api/v1/repositories/${repoId}`)) {
+          return jsonResponse({
+            repository: repoSummary,
+            language_distribution: [
+              { language: "python", file_count: 1, line_count: 20, total_bytes: 200 },
+            ],
+          });
+        }
+        return jsonResponse({ items: [repoSummary], total: 1, limit: 50, offset: 0 });
+      }),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Embeddings Ready")).toBeInTheDocument();
+    });
+
+    // Switch to Code Search tab and search
+    fireEvent.click(screen.getByRole("tab", { name: /Code Search/i }));
+    const searchInput = screen.getByLabelText(/Search Query/i);
+    fireEvent.change(searchInput, { target: { value: "Flask" } });
+    fireEvent.click(screen.getByRole("button", { name: /Search Code/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/RRF 0\.0328/i)).toBeInTheDocument();
+    });
+
+    // Switch to Ask Codebase tab, run streamed Q&A, click citation [E1]
+    fireEvent.click(screen.getByRole("tab", { name: /Ask Codebase/i }));
+    const askInput = screen.getByLabelText(/Ask a Question About/i);
+    fireEvent.change(askInput, { target: { value: "What is Flask?" } });
+    fireEvent.click(screen.getByRole("button", { name: /Ask Codebase/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Flask defines the WSGI app/i)).toBeInTheDocument();
+      expect(screen.getByText("Verified Citations")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "[E1]" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Cited source code viewer")).toBeInTheDocument();
+      expect(screen.getByText("# header")).toBeInTheDocument();
+    });
+  });
 });
