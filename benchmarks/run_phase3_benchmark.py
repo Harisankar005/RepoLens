@@ -669,20 +669,20 @@ async def _evaluate_rag(
             stream_ok += 1
 
     n_total = len(questions)
-    n_pos = abstention_tp + abstention_fn  # genuinely unanswerable
-    n_neg = abstention_tn + abstention_fp  # genuinely answerable
-    abstention_acc = (abstention_tp + abstention_tn) / n_total if n_total else 0.0
-    answerable_acc = (abstention_tn / n_neg) if n_neg else 0.0
+    n_pos = abstention_tp + abstention_fn  # positive class: genuinely unanswerable
+    n_neg = abstention_tn + abstention_fp  # negative class: genuinely answerable
+    abstention_acc = round((abstention_tp + abstention_tn) / n_total, 4) if n_total else None
+    answerable_acc = round(abstention_tn / n_neg, 4) if n_neg else None
     abstention_prec = (
-        abstention_tp / (abstention_tp + abstention_fp)
+        round(abstention_tp / (abstention_tp + abstention_fp), 4)
         if (abstention_tp + abstention_fp)
         else 0.0
     )
-    abstention_rec = (abstention_tp / n_pos) if n_pos else 0.0
+    abstention_rec = round(abstention_tp / n_pos, 4) if n_pos else None
     balanced_acc = (
-        0.5 * (answerable_acc + abstention_rec)
-        if (n_pos and n_neg)
-        else (answerable_acc if n_neg else abstention_rec)
+        round(0.5 * ((abstention_tn / n_neg) + (abstention_tp / n_pos)), 4)
+        if (n_pos > 0 and n_neg > 0)
+        else None
     )
     return {
         "evaluated_queries": n_total,
@@ -701,20 +701,28 @@ async def _evaluate_rag(
             round(sum(recall_scores) / len(recall_scores), 4) if recall_scores else 0.0
         ),
         "abstention": {
-            "accuracy": round(abstention_acc, 4),
-            "answerable_accuracy": round(answerable_acc, 4),
-            "precision": round(abstention_prec, 4),
-            "recall": round(abstention_rec, 4),
-            "balanced_accuracy": round(balanced_acc, 4),
+            "positive_class": "unanswerable (should_abstain=True)",
+            "predicted_positive": "abstained (insufficient_evidence=True)",
+            "accuracy": abstention_acc,
+            "answerable_accuracy": answerable_acc,
+            "precision": abstention_prec,
+            "recall": abstention_rec,
+            "balanced_accuracy": balanced_acc,
             "confusion_matrix": {
+                "positive_class": "unanswerable (should_abstain=True)",
+                "predicted_positive": "abstained (insufficient_evidence=True)",
                 "tp_unanswerable_abstained": abstention_tp,
                 "fn_unanswerable_answered": abstention_fn,
                 "fp_answerable_abstained": abstention_fp,
                 "tn_answerable_answered": abstention_tn,
+                "tp": abstention_tp,
+                "fn": abstention_fn,
+                "fp": abstention_fp,
+                "tn": abstention_tn,
             },
             "tp": abstention_tp,
-            "fp": abstention_fp,
             "fn": abstention_fn,
+            "fp": abstention_fp,
             "tn": abstention_tn,
         },
         "unsupported_claim_rate": round(unsupported_count / n_total, 4) if n_total else 0.0,

@@ -89,7 +89,7 @@ class GeminiGenerationProvider:
         self,
         *,
         api_key: str,
-        model_name: str = "gemini-helium",
+        model_name: str = "gemini-3.5-flash-lite",
         timeout_seconds: float = 60.0,
         max_output_tokens: int = 2048,
         temperature: float = 0.1,

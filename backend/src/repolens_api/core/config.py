@@ -93,7 +93,7 @@ class Settings(BaseSettings):
     embedding_max_requests_per_job: int = Field(default=500, ge=1, le=100000)
     embedding_max_estimated_cost_usd_per_job: float = Field(default=1.0, ge=0.0, le=1000.0)
 
-    gemini_generation_model: str = "gemini-helium"
+    gemini_generation_model: str = "gemini-3.5-flash-lite"
     gemini_generation_timeout_seconds: float = Field(default=60.0, gt=1.0, le=300.0)
     gemini_generation_max_output_tokens: int = Field(default=2048, ge=128, le=16384)
     gemini_generation_temperature: float = Field(default=0.1, ge=0.0, le=2.0)

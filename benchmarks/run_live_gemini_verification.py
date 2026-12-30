@@ -674,9 +674,14 @@ async def run_live_verification(args: argparse.Namespace) -> dict[str, Any]:
             for r in completed_samples
             if not r["should_abstain"] and not r["insufficient_evidence"]
         )
-        ans_acc = tn / (tn + fp) if (tn + fp) else 0.0
-        abs_rec = tp / (tp + fn) if (tp + fn) else 0.0
-        abs_prec = tp / (tp + fp) if (tp + fp) else 0.0
+        n_pos = tp + fn
+        n_neg = tn + fp
+        ans_acc = round(tn / n_neg, 4) if n_neg else None
+        abs_rec = round(tp / n_pos, 4) if n_pos else None
+        abs_prec = round(tp / (tp + fp), 4) if (tp + fp) else 0.0
+        bal_acc = (
+            round(0.5 * ((tn / n_neg) + (tp / n_pos)), 4) if (n_pos > 0 and n_neg > 0) else None
+        )
 
         return {
             "generated_at_utc": datetime.now(UTC).isoformat(),
@@ -712,11 +717,24 @@ async def run_live_verification(args: argparse.Namespace) -> dict[str, Any]:
                     round(sum(cite_rec_list) / len(cite_rec_list), 4) if cite_rec_list else 0.0
                 ),
                 "answerability_balanced_20q": {
-                    "answerable_accuracy": round(ans_acc, 4),
-                    "abstention_recall": round(abs_rec, 4),
-                    "abstention_precision": round(abs_prec, 4),
-                    "balanced_accuracy": round(0.5 * (ans_acc + abs_rec), 4),
-                    "confusion_matrix": {"tp": tp, "fn": fn, "fp": fp, "tn": tn},
+                    "positive_class": "unanswerable (should_abstain=True)",
+                    "predicted_positive": "abstained (insufficient_evidence=True)",
+                    "answerable_accuracy": ans_acc,
+                    "abstention_recall": abs_rec,
+                    "abstention_precision": abs_prec,
+                    "balanced_accuracy": bal_acc,
+                    "confusion_matrix": {
+                        "positive_class": "unanswerable (should_abstain=True)",
+                        "predicted_positive": "abstained (insufficient_evidence=True)",
+                        "tp_unanswerable_abstained": tp,
+                        "fn_unanswerable_answered": fn,
+                        "fp_answerable_abstained": fp,
+                        "tn_answerable_answered": tn,
+                        "tp": tp,
+                        "fn": fn,
+                        "fp": fp,
+                        "tn": tn,
+                    },
                 },
                 "latency": {
                     "generation": summarize_latencies(gen_ms_list),

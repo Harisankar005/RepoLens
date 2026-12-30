@@ -50,12 +50,12 @@ backend/.venv/Scripts/python.exe benchmarks/run_live_gemini_verification.py \
 
 | Repository | Eligible Chunks | Pass 1 Unique Inputs | Pass 1 Batch Requests | Pass 1 Elapsed (ms) | Pass 1 Throughput (chunks/s) | Pass 2 Warm Cache Hits | Pass 2 Provider Requests | Pass 2 Elapsed (ms) | Time Saved on Repeat (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `gin-gonic/gin` | 2,405 | 2,405 | 76 | 10,329.75 | 232.82 | 2,405 (100%) | 0 | 2,369.51 | 7,960.24 |
-| `pallets/click` | 2,008 | 2,008 | 63 | 6,106.67 | 328.82 | 2,008 (100%) | 0 | 2,135.42 | 3,971.25 |
-| `colinhacks/zod` | 7,393 | 7,393 | 232 | 24,346.70 | 303.65 | 7,393 (100%) | 0 | 8,857.10 | 15,489.60 |
-| **Total** | **11,806** | **11,806** | **371** | **40,783.12** | — | **11,806 (100%)** | **0** | **13,362.03** | **27,421.09** |
+| `gin-gonic/gin` | 2,405 | 2,405 | 76 | 11,565.17 | 207.95 | 2,405 (100%) | 0 | 5,136.64 | 6,428.53 |
+| `pallets/click` | 2,008 | 2,008 | 63 | 8,779.71 | 228.71 | 2,008 (100%) | 0 | 4,008.19 | 4,771.52 |
+| `colinhacks/zod` | 7,393 | 7,393 | 232 | 36,180.31 | 204.34 | 7,393 (100%) | 0 | 15,089.49 | 21,090.82 |
+| **Total** | **11,806** | **11,806** | **371** | **56,525.19** | — | **11,806 (100%)** | **0** | **24,234.32** | **32,290.87** |
 
-- **Deduplication & Batching**: Batching reduced provider calls from `11,806` single-chunk calls to `371` calls. On warm re-embedding, cached content hashes achieved **100.0% cache hit rate (`11,806/11,806`)**, **`0` provider requests**, and **`27.42 s`** saved.
+- **Deduplication & Batching**: Batching reduced provider calls from `11,806` single-chunk calls to `371` calls. On warm re-embedding, cached content hashes achieved **100.0% cache hit rate (`11,806/11,806`)**, **`0` provider requests**, and **`32.29 s`** saved.
 
 ### 2. Retrieval Optimization: Before-and-After (`held_out`, `n = 45` answerable queries)
 
@@ -64,33 +64,40 @@ backend/.venv/Scripts/python.exe benchmarks/run_live_gemini_verification.py \
 | Mode | Stage | Recall@5 | Recall@10 | MRR | nDCG@10 | Total Med (ms) | Total p95 (ms) | Failed (`R@10=0`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `lexical` | Pre-remediation (`v1`) | 0.4667 | 0.6444 | 0.3705 | 0.4256 | 515.38 | 2,268.49 | 13 |
-| `lexical` | **Post-remediation** | **0.8630** | **0.9074** | **0.8954** | **0.8855** | **153.13** | **539.87** | **1** |
+| `lexical` | **Post-remediation** | **0.8630** | **0.9074** | **0.8954** | **0.8855** | **162.45** | **521.61** | **1** |
 | `dense` (`hnsw`) | Pre-remediation (`v1`) | 0.5963 | 0.6407 | 0.4824 | 0.5099 | 71.92 | 108.60 | 13 |
-| `dense` (`hnsw`) | Post-remediation | 0.5963 | 0.6407 | 0.4824 | 0.5099 | **68.71** | **105.27** | 13 |
-| `dense_exact` | Post-remediation | 0.5963 | 0.6407 | 0.4824 | 0.5099 | 93.44 | 126.22 | 13 |
+| `dense` (`hnsw`) | Post-remediation | 0.5963 | 0.6407 | 0.4824 | 0.5099 | **72.47** | **112.79** | 13 |
+| `dense_exact` | Post-remediation | 0.5963 | 0.6407 | 0.4824 | 0.5099 | 95.71 | 125.35 | 13 |
 | `hybrid` | Pre-remediation (`v1`) | 0.5852 | 0.7407 | 0.4633 | 0.5223 | 582.50 | 2,329.55 | 8 |
-| `hybrid` | **Post-remediation** | **0.7519** | **0.8852** | **0.6827** | **0.7141** | **224.00** | **638.39** | **2** |
+| `hybrid` | **Post-remediation** | **0.7519** | **0.8852** | **0.6827** | **0.7141** | **230.60** | **620.84** | **2** |
 
-- **Latency Tradeoff**: Hybrid p95 fell **3.65x** (`2,329.55 ms` -> `638.39 ms`, repeat `614.45 ms`) and lexical p95 fell **4.20x** (`2,268.49 ms` -> `539.87 ms`), with remaining tail latency dominated by multi-term `OR` `tsvector` GIN postings and heap page reads on broad TypeScript/Go queries; snapshot isolation (`snapshot_id = :sid`) remained strict.
-- **Development Split (`dev`, `hybrid`, `n = 18` answerable)**: `Recall@5 = 0.6389`, `Recall@10 = 0.8333`, `MRR = 0.7068`, `nDCG@10 = 0.6643`, `median = 223.77 ms`, `p95 = 581.78 ms`, `2` failed queries. Pre-remediation baseline is preserved untouched in [phase3_baseline_v1.json](results/phase3_baseline_v1.json).
+- **Optimized Lexical vs. Hybrid on Offline Held-Out Dataset**: On the current offline `held_out` dataset (`n = 45`, `deterministic_test` feature-hashing vectors), **optimized `lexical` retrieval outperforms `hybrid` retrieval across all reported metrics** (`Recall@5` `0.8630` vs. `0.7519`, `Recall@10` `0.9074` vs. `0.8852`, `MRR` `0.8954` vs. `0.6827`, `nDCG@10` `0.8855` vs. `0.7141`, median latency `162.45 ms` vs. `230.60 ms`, p95 `521.61 ms` vs. `620.84 ms`, and `1` vs. `2` failed queries). Because `deterministic_test` uses non-semantic feature hashing, fusing noisy dense ranks via RRF (`k=60`) dilutes strong lexical rankings. On the smaller `10`-question live Gemini `pallets/itsdangerous` check (`retrieval_live_10q` below), `hybrid` matched `lexical` (`Recall@5=1.0`, `Recall@10=1.0`, `MRR=1.0`, `nDCG@10=0.9933`), while `lexical` remained faster (`30.84 ms` vs. `560.38 ms` median).
+- **Latency Tradeoff**: Hybrid p95 fell **3.75x** (`2,329.55 ms` -> `620.84 ms`, repeat `653.26 ms`) and lexical p95 fell **4.35x** (`2,268.49 ms` -> `521.61 ms`), with remaining tail latency dominated by multi-term `OR` `tsvector` GIN postings and heap page reads on broad TypeScript/Go queries; snapshot isolation (`snapshot_id = :sid`) remained strict.
+- **Development Split (`dev`, `hybrid`, `n = 18` answerable)**: `Recall@5 = 0.6389`, `Recall@10 = 0.8333`, `MRR = 0.7068`, `nDCG@10 = 0.6643`, `median = 235.08 ms`, `p95 = 602.40 ms`, `2` failed queries. Pre-remediation baseline is preserved untouched in [phase3_baseline_v1.json](results/phase3_baseline_v1.json).
 - **HNSW vs. Exact Top-10 Overlap**: `1.0000` (100% overlap across all 48 held-out queries).
-- **Remaining Held-Out Failures (`hybrid`, `n = 2`)**: `click-eval-03` and `zod-eval-06`. Under offline `deterministic_test` feature-hashing vectors, lexical alone outperforms hybrid on exact identifier queries (`MRR 0.8954` vs `0.6827`), whereas with real semantic Gemini vectors (`retrieval_live_10q` below), hybrid matches lexical's `MRR = 1.0` while recovering semantic-only matches.
+- **Remaining Held-Out Failures (`hybrid`, `n = 2`)**: `click-eval-03` and `zod-eval-06`.
 
 ### 3. RAG Answerability & Citation Quality (Before-and-After, Offline `deterministic_test`)
 
-| Metric | Pre-Remediation (`held_out`, `n=48`) | Post-Remediation (`held_out`, `n=48`) | Balanced Eval (`answerability_eval.json`, `n=30`) |
-| --- | ---: | ---: | ---: |
-| Provider | `deterministic_test` | `deterministic_test` | `deterministic_test` |
-| Structural Citation Validity | `1.0000 (96/96)` | `1.0000 (86/86)` | `1.0000` |
-| Unsupported Claim Rate | `0.0000` | `0.0000` | `0.0000` |
-| SSE Streaming Completion | `1.0000` | `1.0000` | — |
-| Citation Precision vs Ground Truth | `0.2778` | `0.3889` | — |
-| Citation Recall vs Ground Truth | `0.4444` | `0.5630` | — |
-| Abstention Recall (Unanswerables) | **`0.0000 (0/3)`** | **`1.0000 (3/3)`** | **`0.8667 (13/15)`** |
-| Abstention Precision | `0.0000` | `0.5000` | `1.0000` |
-| Answerable Accuracy | `1.0000 (45/45)` | `0.9333 (42/45)` | **`1.0000 (15/15)`** |
-| Balanced Accuracy | `0.5000` | **`0.9667`** | **`0.9333`** |
-| Confusion Matrix (`TP / FN / FP / TN`) | `0 / 3 / 0 / 45` | `3 / 0 / 3 / 42` | `13 / 2 / 0 / 15` |
+**Confusion Matrix Positive-Class Definition (All Answerability Evaluations):**
+- **Positive class (`+`)**: `unanswerable` (`should_abstain = True`), with **predicted positive** = `abstained` (`insufficient_evidence = True`).
+- **Negative class (`-`)**: `answerable` (`should_abstain = False`), with **predicted negative** = `answered` (`insufficient_evidence = False`).
+- **Labels**: `TP` = unanswerable correctly abstained; `FN` = unanswerable mistakenly answered; `FP` = answerable mistakenly abstained; `TN` = answerable correctly answered.
+- **Single-Class Subsets**: Balanced accuracy (`0.5 * (TNR + TPR)`) and negative-class `answerable_accuracy` (`TNR`) are **Not Applicable (`N/A` / `null` in JSON)** on single-class subsets such as `rag_all_unanswerable` (`n = 6`, unanswerable only, `TP=6, FN=0, FP=0, TN=0`).
+
+| Metric | Pre-Remediation (`held_out`, `n=48`) | Post-Remediation (`held_out`, `n=48`) | Unanswerable-Only (`n=6`) | Balanced Eval (`answerability_eval.json`, `n=30`) |
+| --- | ---: | ---: | ---: | ---: |
+| Provider | `deterministic_test` | `deterministic_test` | `deterministic_test` | `deterministic_test` |
+| Structural Citation Validity | `1.0000 (96/96)` | `1.0000 (86/86)` | `1.0000 (0/0)` | `1.0000 (34/34)` |
+| Unsupported Claim Rate | `0.0000` | `0.0000` | `0.0000` | `0.0000` |
+| SSE Streaming Completion | `1.0000` | `1.0000` | `1.0000` | `1.0000` |
+| Citation Precision vs Ground Truth | `0.2778` | `0.3889` | `N/A` | `0.5000` |
+| Citation Recall vs Ground Truth | `0.4444` | `0.5630` | `N/A` | `0.8667` |
+| Abstention Recall (`TPR`, Unanswerables) | **`0.0000 (0/3)`** | **`1.0000 (3/3)`** | **`1.0000 (6/6)`** | **`0.8667 (13/15)`** |
+| Abstention Precision (`PPV`) | `0.0000` | `0.5000` | `1.0000` | `1.0000` |
+| Answerable Accuracy (`TNR`) | `1.0000 (45/45)` | `0.9333 (42/45)` | `N/A` (`0` answerable) | **`1.0000 (15/15)`** |
+| Balanced Accuracy (`0.5*(TNR+TPR)`) | `0.5000` | **`0.9667`** | `N/A` (single-class) | **`0.9333`** |
+| Confusion Matrix (`TP / FN / FP / TN`) | `0 / 3 / 0 / 45` | `3 / 0 / 3 / 42` | `6 / 0 / 0 / 0` | `13 / 2 / 0 / 15` |
 
 - **Balanced Answerability Breakdown (`benchmarks/answerability_eval.json`, `n=30`, offline)**: `answerable 15/15 (1.0)`, `unrelated_topic 3/3 (1.0)`, `nonexistent_symbol 3/3 (1.0)`, `unsupported_claim 3/3 (1.0)`, `ambiguous_question 3/3 (1.0)`, `misleading_premise 1/3 (0.3333)`. The 2 remaining misses (`ans-gin-10`, `ans-zod-10`) reference real repo filenames (`auth.go`, `coerce.ts`) and require semantic inspection by the generation model (verified at **100%** accuracy under live Gemini below).
 
@@ -105,13 +112,12 @@ Executed against real Google Gemini APIs (`benchmarks/run_live_gemini_verificati
   - `lexical`: `R@5 = 1.0000`, `R@10 = 1.0000`, `MRR = 1.0000`, `nDCG@10 = 0.9933`, median `30.84 ms`, p95 `33.62 ms`.
   - `dense` (`HNSW`): `R@5 = 0.9500`, `R@10 = 1.0000`, `MRR = 1.0000`, `nDCG@10 = 0.9924`, median `497.22 ms`, p95 `937.31 ms` (`1.0` top-10 overlap with `dense_exact`).
   - `hybrid` (`RRF k=60`): **`R@5 = 1.0000`, `R@10 = 1.0000`, `MRR = 1.0000`, `nDCG@10 = 0.9933`**, median `560.38 ms`, p95 `1,260.23 ms`.
-- **Live Grounded Q&A & Streaming (`gemini-3.5-flash-lite`, `n = 20` balanced: 10 answerable + 10 unanswerable across 5 classes)**:
+- **Live Grounded Q&A & Streaming (`gemini-3.5-flash-lite` — development default, `n = 20` balanced: 10 unanswerable [`+`] + 10 answerable [`-`] across 5 failure classes)**:
   - Completed `20 / 20` with `0` errors (`39,329` tokens), SSE streaming `4 / 4` cleanly (`retrieval -> delta -> citations -> done`).
   - Structural Citation Validity: **`1.0000`**; Citation Precision vs Ground Truth: **`0.8167`** (`81.67%`); Citation Recall: **`1.0000`** (`100%`).
-  - Balanced Answerability (`20q`): **`answerable_accuracy = 1.0000` (`10/10`)**, **`abstention_recall = 1.0000` (`10/10`)**, **`abstention_precision = 1.0000`**, **`balanced_accuracy = 1.0000`** (`TP=10, FN=0, FP=0, TN=10`), including both misleading-premise checks (`live-its-u09` & `live-its-u10`).
-  - Latency: generation median `1,325.27 ms` (p95 `20,120.79 ms`), end-to-end median `2,010.81 ms` (p95 `20,661.50 ms`).
-  - Single-query RAG verification against default `gemini-helium` succeeded in `10.22 s` (`146` tokens), though sustained `gemini-helium` runs on the free-tier key hit transient `503 UNAVAILABLE` / high-demand latency spikes (`>20–75 s`), so `gemini-3.5-flash-lite` was used for the full 20-query live evaluation suite and documented alongside `gemini-helium`.
-- **Manual Semantic Citation Audit ([manual_citation_review.json](manual_citation_review.json))**: Audited `15 / 15` representative live responses sentence-by-sentence against pinned `pallets/itsdangerous` source lines (`10` answerable + `5` unanswerable across all failure classes): **`15 / 15` passed structural provenance (`100%`) and `15 / 15` achieved full semantic claim support (`0` unsupported claims)**.
+  - Balanced Answerability (`20q`, positive class = `unanswerable`): **`answerable_accuracy (TNR) = 1.0000` (`10/10`)**, **`abstention_recall (TPR) = 1.0000` (`10/10`)**, **`abstention_precision (PPV) = 1.0000`**, **`balanced_accuracy = 1.0000`** (`TP=10, FN=0, FP=0, TN=10`), including both misleading-premise checks (`live-its-u09` & `live-its-u10`).
+  - **Observed Default-Model Latency & Model Configurability**: `gemini-3.5-flash-lite` was selected as the reliably tested development default (`REPOLENS_GEMINI_GENERATION_MODEL`, preserving configurability for `gemini-helium` and other compatible models), though free-tier live runs still exhibit wide tail latency: generation median `1,325.27 ms` (**p95 `20,120.79 ms`**), end-to-end median `2,010.81 ms` (**p95 `20,661.50 ms`**). Single-query RAG verification against `gemini-helium` succeeded in `10.22 s` (`146` tokens), while sustained `gemini-helium` runs on the free-tier key hit transient `503 UNAVAILABLE` / high-demand latency spikes (`>20–75 s`).
+- **AI-Agent-Performed Semantic Citation Audit ([manual_citation_review.json](manual_citation_review.json))**: Performed by an AI coding agent (`reviewer_type: "ai_agent"`, `independent_human_verified: false` — not an independent human verification), inspecting `15 / 15` representative live responses sentence-by-sentence against pinned `pallets/itsdangerous` source lines (`10` answerable + `5` unanswerable across all failure classes): **`15 / 15` passed structural provenance (`100%`) and `15 / 15` achieved agent-assessed semantic claim support (`0` unsupported claims)**.
 
 ---
 
