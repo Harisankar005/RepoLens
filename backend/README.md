@@ -1,15 +1,18 @@
-# RepoLens Backend API & Indexing Worker
+# RepoLens Backend API & Workers
 
-FastAPI control-plane service, PostgreSQL/Alembic persistence layer, secure Git ingestion service, Tree-sitter AST parser/chunker, and Redis Streams asynchronous indexing worker.
+FastAPI control-plane service, PostgreSQL (`pgvector` + `pg_trgm`) + Alembic persistence layer, secure Git ingestion service, Tree-sitter AST parser/chunker, Gemini embedding/RAG providers, hybrid retrieval engine, and Redis Streams asynchronous indexing & embedding workers.
 
 ## Key Modules (`src/repolens_api/`)
 
-- `core/` — Secret-safe `Settings` (`pydantic-settings`), structured JSON logging (`X-Request-ID`), and structured `RepoLensError` exception handlers.
-- `db/` — SQLAlchemy 2.0 ORM models, Windows `ProactorEventLoop`-safe `Database.run_in_session`, and `repository_store.py` persistence operations.
+- `core/` — Secret-safe `Settings` (`SecretStr`, `pydantic-settings`), structured JSON logging (`X-Request-ID`), and structured `RepoLensError` exception handlers (`sanitize_error_message`).
+- `db/` — SQLAlchemy 2.0 ORM models (`Repository`, `Snapshot`, `IndexedFile`, `CodeChunk`, `Symbol`, `IndexingJob`, `ChunkEmbedding`, `EmbeddingJob`, `SnapshotEmbeddingState`), Windows `ProactorEventLoop`-safe `Database.session_scope`/`run_in_session`, `repository_store.py`, and `embedding_store.py`.
 - `ingestion/` — GitHub HTTPS URL & Git ref validation, DNS/NAT64 SSRF protection, safe file filtering, and isolated shallow `GitCloner`.
-- `indexing/` — Language detection, Tree-sitter (`0.24.0`) AST adapters (Python, JavaScript, TypeScript, TSX, Go), and deterministic structural chunker with line-bounded fallback.
-- `worker/` — `RedisJobQueue` (Redis Streams + consumer groups), 9-stage `IndexingPipeline`, and `IndexingWorkerRunner` with bounded concurrency, heartbeats, stale-job recovery, and DB reconciliation.
-- `api/` — `/health`, `/ready`, `/api/v1/system/info`, `/api/v1/repositories/*`, and `/api/v1/jobs/*`.
+- `indexing/` — Language detection, Tree-sitter (`0.24.0`) AST adapters (Python, JavaScript, TypeScript, TSX, Go), deterministic structural chunker, and code-aware lexical token/tsvector builder (`lexical.py`).
+- `ai/` — Provider-independent `EmbeddingProvider` protocol, validated `GeminiEmbeddingProvider` (`gemini-embedding-001`, `gemini-embedding-2`) with batching, bounded concurrency, backoff+jitter, L2 normalization, and `DeterministicTestEmbeddingProvider` offline double.
+- `retrieval/` — Code-aware lexical search (`tsvector` + `pg_trgm` + exact symbol/path boost), `pgvector` cosine search (`hnsw` with `hnsw.iterative_scan` + `exact` baseline + model/dimension compatibility check), Reciprocal Rank Fusion (`k=60`), and token-budget context construction.
+- `rag/` — Prompt-injection-resistant `<untrusted_repository_evidence>` prompt builder, `GeminiGenerationProvider` (`aio.interactions.create(..., store=False)`), server-side citation validator against exact snapshot spans, bounded 1-pass repair/abstention logic, and SSE streaming Q&A orchestration.
+- `worker/` — `RedisJobQueue` (indexing & embedding streams), 9-stage `IndexingPipeline`, resumable `EmbeddingPipeline` (content-hash deduplication + request/cost budgets), and unified dual-stream `WorkerRunner`.
+- `api/` — Versioned FastAPI routes under `/api/v1/repositories/*`, `/api/v1/jobs/*`, `/api/v1/embedding-jobs/*`, `/api/v1/repositories/{id}/embed`, `.../embedding-status`, `.../search`, `.../ask`, `.../ask/stream`, and `.../chunks/{chunk_id}`.
 
 ## Database Migrations
 
@@ -18,13 +21,15 @@ cd backend
 alembic upgrade head
 ```
 
+Active head: `0003_phase3_embeddings_search` (extends Phase 2 schema with `chunk_embeddings`, dimension-specific partial HNSW indexes, `embedding_jobs`, `snapshot_embedding_states`, and `code_chunks.lexical_text` / `search_tsv` + GIN trigram indexes).
+
 ## Running Locally
 
 ```bash
 # Terminal 1: API
 uvicorn repolens_api.main:app --reload --host 0.0.0.0 --port 8000
 
-# Terminal 2: Worker
+# Terminal 2: Dual-stream Indexing & Embedding Worker
 python -m repolens_api.worker.main
 ```
 

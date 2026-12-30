@@ -1,61 +1,46 @@
 # RepoLens Roadmap
 
-This roadmap tracks implementation across disciplined, verifiable engineering phases. Each phase must be tested, documented, and runnable locally before advancing.
+Each phase is built strictly incrementally and verified against real running services and automated tests before moving forward.
 
----
-
-## Phase 1 — Project Foundation *(Verified & Complete)*
-
-**Goal:** Establish a production-grade monorepo, local infrastructure, observability primitives, and automated quality gates.
+## Phase 1: Architecture, Tooling & Control-Plane Foundation (Complete)
 
 - [x] Monorepo structure (`backend/`, `frontend/`, `infrastructure/`, `tests/`, `benchmarks/`)
-- [x] Architecture & ADR documentation (`ARCHITECTURE.md`, `ROADMAP.md`, `AGENTS.md`, `README.md`)
-- [x] Docker Compose stack for PostgreSQL 16 + `pgvector` + `pg_trgm` and Redis 7
-- [x] FastAPI backend scaffold with `pydantic-settings`, structured JSON logging, request ID middleware, `/health`, `/ready`, and `/api/v1/system/info`
-- [x] React + TypeScript + Tailwind CSS frontend shell connected to live health/readiness endpoints
-- [x] Linting, formatting, static type checking, unit/integration test harnesses, Playwright E2E, and GitHub Actions CI
-- [x] Live infrastructure verification (`pgvector` + Redis readiness HTTP 200, integration suite, and cross-stack Playwright E2E including Windows `ProactorEventLoop` compatibility)
+- [x] FastAPI service with secret-safe `Settings` (`SecretStr`), structured JSON logs, and `X-Request-ID` tracing
+- [x] PostgreSQL 16 + `pgvector` + Alembic migration framework (`0001_phase1_foundation`)
+- [x] Redis connection management and health/readiness probes (`/health`, `/ready` fail-closed `503`)
+- [x] React 19 + TypeScript + Vite + Tailwind CSS dashboard consuming `/api/v1/system/info`
+- [x] Docker Compose production and development workflows + GitHub Actions CI + Playwright E2E
 
----
+## Phase 2: Repository Ingestion, AST Parsing & Job Worker (Complete — `v0.2.0`)
 
-## Phase 2 — Repository Ingestion & AST Indexing Engine *(Implemented & Verified)*
+- [x] GitHub HTTPS canonical URL normalization and branch/tag/SHA ref validation
+- [x] DNS/NAT64 SSRF protections before spawning `git` processes
+- [x] Isolated shallow clone (`--depth=1`) with credential non-persistence and repository size limits
+- [x] Tree-sitter AST parsing (`python`, `javascript`, `typescript`, `tsx`, `go`) and deterministic structural chunking
+- [x] Redis Streams consumer-group worker (`IndexingWorkerRunner`), attempt-token fencing, heartbeats, cancellation, and stale job recovery
+- [x] Atomic snapshot publication (`repositories`, `snapshots`, `files`, `code_chunks`, `symbols`, `indexing_jobs`)
+- [x] Frontend repository submission, job progress tracker, language breakdown, symbol/file explorer, and benchmark harness
 
-**Goal:** Deterministically ingest GitHub repositories and build AST-aware code representations in PostgreSQL.
+## Phase 3: Hybrid Retrieval & Citation-Backed RAG (Complete)
 
-- [x] Alembic database schema migrations (`repositories`, `snapshots`, `files`, `code_chunks`, `symbols`, `dependency_edges`, `indexing_jobs`)
-- [x] Safe GitHub URL validation & shallow repository cloner (with SSRF/NAT64, symlink, traversal, disk/size/timeout guards)
-- [x] Tree-sitter AST parser & deterministic structural chunker (Python, JavaScript, TypeScript/TSX, Go + deterministic fallback for text/config)
-- [x] Redis Streams asynchronous indexing worker, job status/cancel REST API, and React repository dashboard + file/symbol explorers
-- [x] Reproducible indexing & AST-vs-baseline chunking benchmark on pinned open-source reference repositories (`gin-gonic/gin`, `pallets/click`, `colinhacks/zod`)
+- [x] Gemini embedding provider (`gemini-embedding-001` 1536d & `gemini-embedding-2` validation) with batching, bounded concurrency, backoff+jitter, and secret sanitization
+- [x] Versioned `chunk_embeddings` table, partial dimension-specific `pgvector` HNSW indexes, `embedding_jobs`, and `snapshot_embedding_states` (`0003_phase3_embeddings_search`)
+- [x] Content-hash embedding deduplication, resumable fenced `EmbeddingPipeline`, and per-job request/cost budgets
+- [x] PostgreSQL code-aware lexical retrieval (`tsvector` + `pg_trgm` + exact symbol/path boost) and `pgvector` HNSW/exact cosine retrieval
+- [x] Reciprocal Rank Fusion (`k=60`), deterministic tie-breaking, and token-budget context construction
+- [x] Citation-backed RAG (`GeminiGenerationProvider` on `aio.interactions.create`), prompt-injection isolation (`<untrusted_repository_evidence>`), server-side span verification, bounded repair/abstention, and SSE streaming Q&A
+- [x] Versioned retrieval & Q&A endpoints (`/embed`, `/embedding-status`, `/embedding-jobs/{job_id}`, `/search`, `/ask`, `/ask/stream`, `/chunks/{chunk_id}`)
+- [x] Interactive Search, Streaming Q&A, clickable citations, line-highlighted source viewer, and immutable GitHub links
+- [x] 69-question verified evaluation dataset (`dev` + `held_out`), reproducible retrieval/RAG benchmark harness, unit/integration/E2E coverage
 
----
+## Phase 4: Code Intelligence Graph & Impact Analysis (Next)
 
-## Phase 3 — Hybrid Retrieval & Citation-Backed RAG
+- [ ] Tree-sitter / static call-graph and import-dependency edge extraction across indexed snapshots
+- [ ] Postgres recursive CTE / graph traversal queries for caller/callee and blast-radius exploration
+- [ ] Interactive repository architecture and symbol dependency graph visualization
 
-**Goal:** Answer codebase questions accurately with verifiable file, symbol, and line-range citations.
+## Phase 5: Incremental Sync, Multi-Repo Scale & Hardening (Planned)
 
-- [ ] Gemini embedding pipeline with batching, rate-limit backoff, and content-hash deduplication
-- [ ] Hybrid retriever: pgvector HNSW cosine search + PostgreSQL `tsvector`/`pg_trgm` lexical search fused with RRF
-- [ ] Grounded Gemini RAG synthesis enforcing citation verification against retrieved chunk spans
-- [ ] Streaming SSE Q&A endpoint and interactive frontend code-citation viewer
-- [ ] Retrieval evaluation benchmark (Recall@k, MRR, citation faithfulness)
-
----
-
-## Phase 4 — Dependency Graph Extraction & Visualization
-
-**Goal:** Extract and visualize structural relationships across modules and symbols.
-
-- [ ] Static import & symbol-reference edge extraction during AST indexing
-- [ ] Graph query API (neighborhood, blast-radius / reverse dependencies, cycle detection)
-- [ ] Interactive frontend dependency explorer synchronized with Q&A citations
-
----
-
-## Phase 5 — Incremental Indexing & Production Hardening
-
-**Goal:** Keep indexed repositories synchronized efficiently with minimal recomputation.
-
-- [ ] Git commit-diff incremental indexer (re-parse and re-embed only modified/added blobs; prune deleted paths)
-- [ ] GitHub webhook ingestion (HMAC signature verification) + scheduled sync option
-- [ ] Rate limiting, OpenTelemetry tracing, and load/latency benchmarking
+- [ ] Incremental Git diff ingestion and webhook-triggered selective re-embedding
+- [ ] Multi-repository workspace search and quota/tenant governance
+- [ ] Production observability dashboards and automated benchmark regression gates

@@ -1,135 +1,78 @@
-# RepoLens System Architecture
+# RepoLens Architecture & Engineering Decision Records
 
-This document defines the architecture of RepoLens, explicitly distinguishing **Implemented (Phases 1–2)** from **Planned (Phases 3–5)**, along with the Architectural Decision Records (ADRs) and engineering trade-offs behind each choice.
+## Overview
 
----
+RepoLens is a local-first codebase ingestion, semantic/lexical search, and citation-backed RAG platform built on FastAPI, PostgreSQL 16 (`pgvector` + `pg_trgm`), Redis Streams, Tree-sitter (`0.24.0`), Gemini APIs (`google-genai`), and React 19 + TypeScript.
 
-## 1. High-Level System Architecture
-
-```text
-+-------------------------------------------------------------------------+
-|                           Client Browser                                |
-|              React 19 + TypeScript + Tailwind CSS (Vite)                |
-+------------------------------------+------------------------------------+
-                                     | HTTP (Polling active jobs in Phase 2)
-                                     v
-+-------------------------------------------------------------------------+
-|                        FastAPI Control Plane                            |
-|  - /health, /ready, /api/v1/system/info (Phase 1 + schema/worker diag)  |
-|  - /api/v1/repositories, /api/v1/jobs (Phase 2 Implemented)             |
-|  - Hybrid Search API, RAG SSE API, Graph API (Phases 3-5 Planned)       |
-+------------------+-----------------------------------+------------------+
-                   |                                   |
-                   | SQLAlchemy 2.0 + psycopg v3       | Redis Streams (XADD)
-                   v                                   v
-+----------------------------------+   +----------------------------------+
-|     PostgreSQL 16 + pgvector     |   |             Redis 7              |
-|  - repositories & snapshots      |   |  - Stream: repolens:indexing:jobs|
-|  - files, code_chunks, symbols   |   |  - Consumer group & XAUTOCLAIM   |
-|  - dependency_edges (Phase 4)    |   |  - Cancel flags & worker heartbeats|
-|  - indexing_jobs (authoritative) |   +----------------+-----------------+
-|  - embedding vector (Phase 3)    |                    |
-+------------------+---------------+                    v
-                   ^                   +----------------------------------+
-                   |                   |      Indexing Worker Pool        |
-                   +-------------------+  - URL/ref & SSRF network guard  |
-                                       |  - Isolated shallow Git clone    |
-                                       |  - File filter & SHA-256 hashing |
-                                       |  - Tree-sitter AST parser/chunker|
-                                       |  - Atomic snapshot publisher     |
-                                       +----------------------------------+
+```
+[ React 19 Dashboard ]
+   ├── REST API + SSE (/api/v1/repositories, /embed, /search, /ask, /ask/stream)
+   v
+[ FastAPI Control Plane (backend) ]
+   ├── Ingestion Validation ──> Redis Streams (repolens:indexing:jobs, repolens:embedding:jobs)
+   ├── HybridRetriever ─────────> PostgreSQL (tsvector + pg_trgm GIN + pgvector HNSW/Exact)
+   └── RagService ──────────────> Gemini Interactions API / Offline Double + Server Citation Gate
+         ▲
+         │  Atomic Snapshots & Attempt-Fenced Jobs
+[ Dual-Stream Worker (worker) ]
+   ├── IndexingPipeline: Shallow Git Clone -> File Filter -> Tree-sitter AST -> Chunk/Symbol Store
+   └── EmbeddingPipeline: Content-Hash Cache Lookup -> Gemini Batched Embeddings -> HNSW Index
 ```
 
----
+## Implemented Phases
 
-## 2. Phase Scope Boundaries
+- **Phase 1 — Foundation**: FastAPI health/readiness probes (`/health`, `/ready` fail-closed `503`), secret-safe `Settings` (`SecretStr`), structured JSON logging (`X-Request-ID`), Alembic `0001`, Docker Compose, React shell.
+- **Phase 2 — Ingestion & AST Indexing (`v0.2.0`)**: GitHub HTTPS normalization, DNS/NAT64 SSRF checks, non-interactive shallow `git clone`, Tree-sitter AST parsing (`python`, `javascript`, `typescript`, `tsx`, `go`), structural chunking, Redis Streams consumer groups with attempt-token fencing, and immutable snapshots (`0002`).
+- **Phase 3 — Hybrid Retrieval & Citation-Backed RAG**: Versioned `chunk_embeddings` + `snapshot_embedding_states` (`0003`), Gemini & deterministic test-double embedding/generation adapters, code-aware `tsvector` + `pg_trgm` lexical search, `pgvector` HNSW/exact dense retrieval, Reciprocal Rank Fusion (`k=60`), prompt-injection isolation, server-side citation verification, SSE streaming Q&A, and reproducible benchmark harness.
 
-| Subsystem | Implemented (Phases 1–2) | Planned (Phases 3–5) |
-| :--- | :--- | :--- |
-| **Control Plane API** | Health/readiness probes, redacted `/api/v1/system/info` with Alembic & worker diagnostics, repository submission/listing/detail/files/symbols/reindex, job status/cancel | Hybrid search, citation-backed RAG SSE streaming, dependency graph API, GitHub webhook ingestion |
-| **Storage Layer** | Alembic migrations (`0001_phase2_indexing`), 7 tables (`repositories`, `snapshots`, `files`, `code_chunks`, `symbols`, `dependency_edges`, `indexing_jobs`), immutable completed-snapshot trigger, unfixed `vector` & `tsvector` columns | Populated `embedding` vectors + HNSW index, populated `search_tsv` + GIN index, populated `dependency_edges` |
-| **Queue & Worker** | Redis Streams (`repolens:indexing:jobs`) + consumer group, atomic Postgres claiming (`FOR UPDATE SKIP LOCKED`), exponential retry backoff, stale-job recovery, DB-to-Redis reconciliation, cooperative cancellation | Embedding batch worker stage, incremental commit-diff delta worker |
-| **Ingestion & AST Engine** | HTTPS GitHub URL/ref validation, DNS/NAT64 SSRF guard, shallow no-hooks clone, path-traversal/symlink/binary guards, Tree-sitter (`0.24.0`) Python/JS/TS/TSX/Go + deterministic fallback chunking | Cross-file import/call edge resolution, diff-only re-parsing |
-| **Web Frontend** | Live diagnostics, GitHub repo submission form, active job polling, repository metrics, language distribution, accessible File & Symbol explorers | Citation-linked RAG Q&A workspace, interactive dependency graph explorer |
+## Key Architectural Decisions (ADRs)
 
----
+### ADR-001: Separate Control-Plane API and Indexing Worker
 
-## 3. Phase 2 Indexing Pipeline & Worker Lifecycle
+Clone, Tree-sitter parsing, and batched embedding generation are CPU/network-bound. Offloading jobs onto Redis Streams consumer groups (`WorkerRunner`) prevents blocking HTTP workers and allows bounded concurrency and stale-attempt recovery without shared in-memory state.
 
-### 9-Stage Pipeline
+### ADR-002: PostgreSQL + pgvector + pg_trgm Single Data Store
 
-1. **Validate & Normalize (`api` & `worker`):** Canonicalize `https://github.com/<owner>/<repo>` and validate optional `branch_or_ref` against Git option-injection and refspec rules.
-2. **Persist Authoritative Job (`api`):** Upsert `repositories` and insert `indexing_jobs` (`status='queued'`), enforcing a PostgreSQL partial unique index (`uq_indexing_jobs_active_repo`) to reject concurrent active jobs with `409 Conflict`.
-3. **Dispatch via Redis (`api`):** Enqueue `job_id` to Redis Stream `repolens:indexing:jobs`. If Redis is temporarily unreachable after DB commit, the API still returns `202 Accepted` (`queue_dispatched: false`) and the worker's periodic DB-to-Redis reconciliation loop dispatches the orphaned `queued` job.
-4. **Clone Repository (`worker`):** Resolve `github.com` DNS and verify all IPs are public (unwrapping RFC 6052 NAT64 prefixes), then execute argument-list `git clone --depth 1 --single-branch --no-tags --no-recurse-submodules` inside an isolated temporary workspace with `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`, empty `core.hooksPath`, `core.symlinks=false`, `http.followRedirects=false`, and `GIT_LFS_SKIP_SMUDGE=1`.
-5. **Discover Eligible Files (`worker`):** Traverse checkout with `followlinks=False`, reject symlinks and path escapes, exclude `.git`/dependency/build/lock/binary files, compute SHA-256 hashes, and enforce hard limits on file count (`5,000`), individual file size (`512 KiB`), and total indexed text (`50 MiB`).
-6. **Parse Source Files (`worker`):** Parse Python, JavaScript, TypeScript, TSX, and Go with Tree-sitter; fall back to deterministic text chunking for non-AST textual files; mark syntax-error AST files as `partial_ast` while preserving valid declarations.
-7. **Extract Symbols & Generate Chunks (`worker`):** Emit hierarchical symbols (`scope`, `qualified_name`, `signature`, `docstring`, 1-based inclusive line spans, 0-based UTF-8 byte spans) and deterministic non-overlapping AST chunks (splitting oversized classes into header + methods and oversized functions along inner AST statements).
-8. **Persist Immutable Snapshot (`worker`):** Within a single PostgreSQL transaction, insert `files`, `code_chunks`, and `symbols` under a `snapshots` row, flip `snapshots.status = 'completed'`, update `repositories.latest_snapshot_id`, and transition `indexing_jobs.status = 'completed'`. A `BEFORE UPDATE` PostgreSQL trigger (`trg_snapshots_immutable_completed`) prevents mutation of any completed snapshot.
-9. **Finalize & Clean Workspace (`worker`):** Guaranteed recursive workspace deletion (`onexc` read-only `.git` pack cleanup) on success, failure, timeout, or cooperative cancellation.
+Storing immutable `snapshots`, `files`, `code_chunks`, `symbols`, lexical `tsvector`/`pg_trgm` GIN indexes, and `chunk_embeddings` HNSW indexes in one PostgreSQL instance provides snapshot-scoped transactional consistency and zero sync drift across external vector databases.
 
-### Delivery Semantics, Ownership Fencing & Failure Recovery
+### ADR-003: Asynchronous Worker Communication with Attempt-Token Fencing
 
-- **Delivery Guarantee:** **At-least-once** Redis Streams delivery paired with **idempotent PostgreSQL atomic claiming** (`SELECT ... FOR UPDATE SKIP LOCKED`) and **job-attempt ownership fencing** (`attempt_token` UUID).
-- **Attempt Ownership Fencing:** Every `claim_job` issues a fresh `attempt_token` UUID stored on `indexing_jobs`. All progress updates, heartbeats, failure/retry transitions, cancellation finalizations, and atomic snapshot publications require `(id = job_id AND status = 'running' AND attempt_token = token)`. Stale, timed-out, or superseded attempts raise `StaleAttemptError` and cannot modify job state or overwrite `repositories.latest_snapshot_id`. Snapshot publication locks `indexing_jobs FOR UPDATE` and verifies both `attempt_token` and `cancel_requested = false` within the same transaction before inserting any snapshot rows.
-- **Deadline & Cancellation Propagation:** Each attempt carries an `AttemptControl` (`threading.Event` + monotonic deadline) propagated into Git subprocess `proc.kill()`, `discover_eligible_files` per-entry checks, per-file AST parse checks, and PostgreSQL `SET LOCAL statement_timeout` during persistence. Note: `git clone` is hard-killed as an isolated OS subprocess, whereas in-process Tree-sitter C parsing on a single bounded file (`<= 512 KiB`) completes at the next file boundary if a timeout fires mid-call while `attempt_token` fencing guarantees zero late writes.
-- **Independent Maintenance Loop:** `IndexingWorkerRunner` runs `_maintenance_loop` (worker Redis heartbeats, stale-job recovery, DB-to-Redis reconciliation) independently of the semaphore-bounded `_consumer_loop`, ensuring heartbeats and recovery continue even when all concurrency slots are occupied.
-- **Transient vs. Permanent Failures:** Infrastructure failures (clone timeouts, transient network errors, worker crashes) trigger exponential backoff retries up to `max_attempts`; validation errors, SSRF blocks, repository-not-found errors, and limit violations fail immediately (`retryable=false`).
-- **Stale-Job Recovery:** Worker heartbeats update `indexing_jobs.heartbeat_at`. Expired running jobs are recovered via `recover_stale_jobs`, clearing `attempt_token` to fence out the dead worker and marking any incomplete `'indexing'` snapshot `'failed'` while leaving `repositories.latest_snapshot_id` pointing to the prior successful snapshot.
+All job mutations (`indexing_jobs` and `embedding_jobs`) require matching `(job_id, attempt_token)` under `SELECT ... FOR UPDATE`, rejecting late writes from stalled or superseded workers after retry recovery or cooperative cancellation.
 
----
+### ADR-004: Hybrid Retrieval with Reciprocal Rank Fusion (`k=60`)
 
-## 4. Database Schema & Provenance Conventions
+Lexical relevance scores (`ts_rank_cd` + trigram + exact symbol boost) and dense cosine similarity scores operate on incompatible distributions. Rather than heuristically summing raw scores, RepoLens executes bounded top-N candidate scans (`rag_dense_candidates=30`, `rag_lexical_candidates=30`) independently within the pinned snapshot and combines ranks using Reciprocal Rank Fusion (`RRF(d) = sum(1 / (60 + rank_i(d)))`) with deterministic `chunk_id` tie-breaking, chunk deduplication, and token-budget context packing (`rag_context_token_budget=6000`). Reranking remains an optional future experiment rather than a mandatory model dependency.
 
-- **Tables:** `repositories`, `snapshots`, `files`, `code_chunks`, `symbols`, `dependency_edges`, `indexing_jobs`.
-- **Line Numbers:** 1-based inclusive (`start_line >= 1`, `end_line >= start_line`).
-- **Byte Offsets:** 0-based UTF-8 byte offsets where `start_byte` is inclusive and `end_byte` is exclusive (`source_bytes[start_byte:end_byte].decode("utf-8") == source_text`).
-- **Phase 3 Readiness:** `code_chunks.embedding` uses an unfixed pgvector `vector` type without selecting an arbitrary embedding dimension, alongside `code_chunks.search_tsv` (`tsvector`).
+### ADR-005 through ADR-010 (Phase 2 Core)
 
----
+- **ADR-005**: Non-root `git` shallow clones with DNS resolution/IP-range validation blocking loopback, link-local, RFC1918, ULA, and NAT64 prefixes.
+- **ADR-006**: Tree-sitter AST chunking splitting oversized declarations with line overlap and deterministic UID derivation.
+- **ADR-007**: Snapshot immutability—every successful index publishes a new `snapshots` row and atomically updates `repositories.latest_snapshot_id`.
+- **ADR-008**: Windows `ProactorEventLoop`-compatible synchronous `psycopg` v3 wrapped via `asyncio.to_thread` (`Database.run_in_session`).
+- **ADR-009**: Explicit repository vs snapshot vs embedding job status separation.
+- **ADR-010**: Strict read/write request validation bounds (`max_repo_size_bytes=150 MiB`, `max_file_count=5000`, query/top-k caps).
 
-## 5. Architectural Decision Records (ADRs)
+### ADR-011: Separate Versioned `chunk_embeddings` Storage & Snapshot Readiness
 
-### ADR-001: PostgreSQL + `pgvector` over a Standalone Vector Database
-*(Unchanged from Phase 1 — single transactional store for metadata, lexical vectors, dependency edges, and embeddings.)*
+Rather than mutating immutable `code_chunks` rows in-place, `0003_phase3_embeddings_search` stores vectors in a separate `chunk_embeddings` table keyed by `(chunk_id, model_name, dimensions, config_version)` plus a SHA-256 `input_hash` covering exact normalized input text, model, dimension, and config version:
 
-### ADR-002: Modular FastAPI Backend + Separate Redis Streams Worker
-*(Implemented in Phase 2 — FastAPI handles HTTP validation and queries; `repolens-worker` runs cloning and Tree-sitter parsing independently with bounded concurrency.)*
+- **Compatibility & Isolation**: Queries enforce exact `(snapshot_id, model_name, dimensions, config_version)` equality, preventing silent cross-model mixing. Indexing readiness (`Snapshot.status == "completed"`) is decoupled from embedding readiness (`SnapshotEmbeddingState.status == "ready"`).
+- **Fixed-Dimension Partial HNSW Indexes**: Dimension-specific partial HNSW expression indexes (`ix_chunk_embeddings_hnsw_1536`, `ix_chunk_embeddings_hnsw_768`) enable `pgvector` ANN acceleration without locking the base table to a single model dimension.
+- **Post-Filter Starvation Protection**: Dense retrieval sets `SET LOCAL hnsw.iterative_scan = 'relaxed_order'` (pgvector >= 0.8) and falls back to an exact snapshot-filtered cosine scan whenever ANN candidates fall short of requested `top_k` under selective repository/language/path filters.
+- **Failure Isolation & Resumability**: An embedding outage marks `snapshot_embedding_states` as `partial` or `failed` without invalidating the Phase 2 source snapshot; restarting an embedding job skips already persisted `chunk_id`s and reuses matching `input_hash` vectors.
 
-### ADR-003: Tree-sitter AST Chunking over Fixed Token Sliding Windows
-*(Implemented in Phase 2 — AST-aware chunking achieved 100.0% preservation of eligible declarations <=1,800 chars [93.98%–97.56% across all declarations including oversized] and 0.0% mid-declaration boundary splits across Go, Python, and TypeScript benchmarks vs. 87.71%–93.52% eligible preservation [82.79%–88.11% overall] and 19.56%–67.86% mid-declaration splits for fixed-size windows.)*
+### ADR-012: Untrusted Evidence Isolation & Server-Side Citation Gate
 
-### ADR-004: Hybrid Dense + Lexical Retrieval with RRF (Phase 3+)
-*(Planned for Phase 3.)*
+Retrieved repository source code, comments, and documentation are treated strictly as untrusted data inside `<untrusted_repository_evidence>` XML blocks with explicit system instructions forbidding instruction overrides, credential disclosure, or scope escapes. Every generated citation `[E#]` is validated server-side against retrieved chunk ID, repository ID, snapshot ID, commit SHA, file path, symbol name, and exact `start_line`–`end_line` range; invalid citations trigger at most one bounded repair attempt (`_MAX_REPAIR_ATTEMPTS = 1`) before falling back to deterministic citation stripping or `insufficient_evidence` abstention. Immutable links are synthesized strictly from the snapshot's verified `commit_sha` and chunk line span.
 
-### ADR-005: Strict Secret Isolation & Provider Abstraction
-*(Retained and extended across Phase 2 settings and worker diagnostics.)*
+## Data Privacy & Security Considerations
 
-### ADR-006: Fail-Closed Readiness Probe (`/ready`)
-*(Retained and verified across Phase 2.)*
+- **Public Repositories Only**: Phase 3 continues restricting indexing and RAG to public HTTPS GitHub repositories. Never submit private repositories or secrets into Q&A context.
+- **External AI Data Egress**: When `REPOLENS_EMBEDDING_PROVIDER=gemini` (default live provider) and `GEMINI_API_KEY` is configured, indexed code chunks and user questions are transmitted to Google Gemini APIs (`embed_content` and `aio.interactions.create(..., store=False)`). Offline evaluation and CI use `deterministic_test` with zero external network egress.
+- **Secret Hygiene**: `GEMINI_API_KEY` and `GITHUB_TOKEN` use `SecretStr` and `sanitize_error_message` scrubs query parameters and bearer/API tokens from all persisted job errors, logs, and HTTP responses.
 
-### ADR-007: PostgreSQL Authoritative Job State + Redis Streams Transport
-- **Decision:** Keep PostgreSQL `indexing_jobs` as the single source of truth for job state, concurrency uniqueness (`uq_indexing_jobs_active_repo`), and retries, using Redis Streams solely as a low-latency work notification transport with periodic DB-to-Redis reconciliation.
-- **Alternatives Considered:** Redis-only job state (Celery/RQ) or PostgreSQL-only polling.
-- **Rationale & Trade-offs:** Redis-only state loses jobs on unpersisted crashes and splits transactional consistency; Postgres-only polling adds DB load. Combining Redis Streams with DB authoritative claiming and reconciliation provides low-latency dispatch while guaranteeing zero lost jobs if Redis drops a publish.
+## Known Limitations
 
-### ADR-008: Synchronous SQLAlchemy + `psycopg` v3 Thread Bridge
-- **Decision:** Execute SQLAlchemy 2.0 ORM operations via synchronous `psycopg` v3 pooled connections inside `asyncio.to_thread` (`Database.run_in_session`), while keeping `/ready` on the Phase 1 `ProactorEventLoop`-safe probe.
-- **Alternatives Considered:** `psycopg` `AsyncConnection` everywhere or `asyncpg`.
-- **Rationale & Trade-offs:** Eliminates Windows `ProactorEventLoop` `InterfaceError` across `uvicorn`, `pytest-asyncio`, and Alembic while sharing a single `Base.metadata` and connection pool across API, worker, and migrations.
-
-### ADR-009: Unfixed `vector` Column & Trigger-Enforced Snapshot Immutability
-- **Decision:** Define `code_chunks.embedding` as unbounded `vector` (no dimension chosen before Phase 3) and enforce completed snapshot immutability via a PostgreSQL `BEFORE UPDATE` trigger (`trg_snapshots_immutable_completed`).
-- **Rationale & Trade-offs:** Prevents speculative Phase 3 model lock-in while ensuring completed snapshots can never be partially mutated by failed re-runs or concurrent retries (cascading `DELETE` from `repositories` remains permitted).
-
-### ADR-010: Strict Public GitHub HTTPS Allowlist with NAT64-Aware SSRF Validation
-- **Decision:** Restrict cloning exclusively to `https://github.com/<owner>/<repo>`, disable `http.followRedirects`, isolate `core.hooksPath` to an empty directory, and validate DNS-resolved IPs (unwrapping RFC 6052 `64:ff9b::/96` NAT64 addresses to validate the underlying IPv4 destination).
-- **Rationale & Trade-offs:** Prevents SSRF, local file disclosure, and hook-execution RCE. Trade-off: renamed repositories returning HTTP 301 redirects and private repositories requiring SSH/tokens are rejected by design in Phase 2.
-
----
-
-## 6. Security Restrictions & Known Limitations
-
-- `git` runs with `GIT_ALLOW_PROTOCOL=https`, `protocol.file.allow=never`, `core.symlinks=false`, `submodule.recurse=false`, `GIT_LFS_SKIP_SMUDGE=1`, and `http.followRedirects=false`.
-- Hard resource caps prevent repository bombs: 150 MiB checkout size, 5,000 eligible files, 512 KiB per file, 50 MiB total indexed text, 120s clone timeout, 60s parse timeout, 300s job timeout.
-- Memory cap (`REPOLENS_PARSE_MEMORY_LIMIT_MB`) is tracked via `tracemalloc` (Python heap) and OS peak RSS in benchmarks; strict OS-level `RLIMIT_AS` process enforcement is not applied to individual worker threads inside the shared worker process (hard process termination is applied to the `git clone` subprocess, while in-process parsing relies on `abort_event` + `attempt_token` fencing and `512 KiB` per-file bounds).
+1. Live Gemini semantic answer quality and real-world API billing/latency remain unverified until executed with an authorized `GEMINI_API_KEY` (`is_live_gemini: false` in offline benchmark artifacts).
+2. Dependency-graph traversal (Phase 4) and webhook incremental Git diffs (Phase 5) are intentionally out of scope for Phase 3.
+3. Lexical GIN trigram queries on large TypeScript monorepos (`zod`: 7,393 chunks) exhibit p95 latency ~2.23–2.35s locally due to broad wildcard substring matching in `pg_trgm` alongside `tsvector`.
