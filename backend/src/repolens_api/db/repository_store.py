@@ -15,12 +15,15 @@ from repolens_api.core.exceptions import ConflictError, NotFoundError, StaleAtte
 from repolens_api.db.base import utcnow
 from repolens_api.db.models import (
     CodeChunk,
+    GraphEdge,
+    GraphNode,
     IndexedFile,
     IndexingJob,
     Repository,
     Snapshot,
     Symbol,
 )
+from repolens_api.graph.models import GraphEdgePersistInput, GraphNodePersistInput
 from repolens_api.indexing.lexical import build_chunk_lexical_text
 
 
@@ -582,10 +585,14 @@ def publish_snapshot_atomically(
     files: list[FilePersistInput],
     chunks: list[ChunkPersistInput],
     symbols: list[SymbolPersistInput],
+    graph_nodes: list[GraphNodePersistInput] | None = None,
+    graph_edges: list[GraphEdgePersistInput] | None = None,
 ) -> Snapshot:
     """Persist an indexed snapshot and promote it atomically as the repository's latest."""
     import time
 
+    resolved_graph_nodes = graph_nodes or []
+    resolved_graph_edges = graph_edges or []
     now = utcnow()
     total_source_bytes = sum(f.size_bytes for f in files)
     snapshot = Snapshot(
@@ -600,6 +607,8 @@ def publish_snapshot_atomically(
         failed_file_count=failed_file_count,
         chunk_count=len(chunks),
         symbol_count=len(symbols),
+        graph_node_count=len(resolved_graph_nodes),
+        graph_edge_count=len(resolved_graph_edges),
         total_source_bytes=total_source_bytes,
         clone_duration_ms=round(clone_duration_ms, 2),
         parse_duration_ms=round(parse_duration_ms, 2),
@@ -686,28 +695,117 @@ def publish_snapshot_atomically(
             {"snapshot_id": snapshot.id},
         )
 
-    symbol_rows: list[Symbol] = [
-        Symbol(
-            id=uuid.uuid4(),
-            snapshot_id=snapshot.id,
-            file_id=file_id_by_path[s.file_path],
-            name=s.name,
-            qualified_name=s.qualified_name,
-            symbol_type=s.symbol_type,
-            scope=s.scope,
-            signature=s.signature,
-            docstring=s.docstring,
-            start_line=s.start_line,
-            end_line=s.end_line,
-            start_byte=s.start_byte,
-            end_byte=s.end_byte,
-            metadata_json=s.metadata_json,
-            created_at=now,
+    symbol_id_by_key: dict[tuple[str, str], uuid.UUID] = {}
+    symbol_rows: list[Symbol] = []
+    for s in symbols:
+        sid = uuid.uuid4()
+        symbol_id_by_key[(s.file_path, s.qualified_name)] = sid
+        symbol_rows.append(
+            Symbol(
+                id=sid,
+                snapshot_id=snapshot.id,
+                file_id=file_id_by_path[s.file_path],
+                name=s.name,
+                qualified_name=s.qualified_name,
+                symbol_type=s.symbol_type,
+                scope=s.scope,
+                signature=s.signature,
+                docstring=s.docstring,
+                start_line=s.start_line,
+                end_line=s.end_line,
+                start_byte=s.start_byte,
+                end_byte=s.end_byte,
+                metadata_json=s.metadata_json,
+                created_at=now,
+            )
         )
-        for s in symbols
-    ]
     if symbol_rows:
         session.add_all(symbol_rows)
+        session.flush()
+
+    node_id_by_key: dict[str, uuid.UUID] = {}
+    if resolved_graph_nodes:
+        node_rows: list[GraphNode] = []
+        for n in resolved_graph_nodes:
+            nid = uuid.uuid5(snapshot.id, n.node_key)
+            node_id_by_key[n.node_key] = nid
+            node_fid = file_id_by_path.get(n.file_path) if n.file_path else None
+            sid_val = (
+                symbol_id_by_key.get((n.file_path, n.symbol_qualified_name))
+                if n.file_path and n.symbol_qualified_name
+                else None
+            )
+            node_rows.append(
+                GraphNode(
+                    id=nid,
+                    snapshot_id=snapshot.id,
+                    repository_id=repository_id,
+                    node_key=n.node_key,
+                    node_type=n.node_type,
+                    label=n.label[:512],
+                    qualified_name=n.qualified_name[:512] if n.qualified_name else None,
+                    language=n.language,
+                    file_id=node_fid,
+                    symbol_id=sid_val,
+                    file_path=n.file_path,
+                    start_line=n.start_line,
+                    end_line=n.end_line,
+                    is_external=n.is_external,
+                    is_unresolved=n.is_unresolved,
+                    in_degree=n.in_degree,
+                    out_degree=n.out_degree,
+                    metadata_json=n.metadata_json,
+                    created_at=now,
+                )
+            )
+        session.add_all(node_rows)
+        session.flush()
+
+    if resolved_graph_edges:
+        edge_rows: list[GraphEdge] = []
+        for e in resolved_graph_edges:
+            src_nid = node_id_by_key.get(e.source_node_key)
+            tgt_nid = node_id_by_key.get(e.target_node_key)
+            if src_nid is None or tgt_nid is None:
+                continue
+            src_fid = file_id_by_path.get(e.source_file_path) if e.source_file_path else None
+            tgt_fid = file_id_by_path.get(e.target_file_path) if e.target_file_path else None
+            src_sid = (
+                symbol_id_by_key.get((e.source_file_path, e.source_symbol_qualified_name))
+                if e.source_file_path and e.source_symbol_qualified_name
+                else None
+            )
+            tgt_sid = (
+                symbol_id_by_key.get((e.target_file_path, e.target_symbol_qualified_name))
+                if e.target_file_path and e.target_symbol_qualified_name
+                else None
+            )
+            edge_rows.append(
+                GraphEdge(
+                    id=uuid.uuid5(snapshot.id, e.edge_uid),
+                    snapshot_id=snapshot.id,
+                    repository_id=repository_id,
+                    edge_uid=e.edge_uid,
+                    source_node_id=src_nid,
+                    target_node_id=tgt_nid,
+                    source_file_id=src_fid,
+                    target_file_id=tgt_fid,
+                    source_symbol_id=src_sid,
+                    target_symbol_id=tgt_sid,
+                    edge_type=e.edge_type,
+                    target_kind=e.target_kind,
+                    resolution_status=e.resolution_status,
+                    confidence=e.confidence,
+                    target_identifier=e.target_identifier[:512],
+                    source_start_line=e.source_start_line,
+                    source_end_line=e.source_end_line,
+                    evidence_excerpt=e.evidence_excerpt,
+                    metadata_json=e.metadata_json,
+                    created_at=now,
+                )
+            )
+        if edge_rows:
+            session.add_all(edge_rows)
 
     session.flush()
 
@@ -746,6 +844,8 @@ def publish_snapshot_and_complete_job(
     files: list[FilePersistInput],
     chunks: list[ChunkPersistInput],
     symbols: list[SymbolPersistInput],
+    graph_nodes: list[GraphNodePersistInput] | None = None,
+    graph_edges: list[GraphEdgePersistInput] | None = None,
     statement_timeout_ms: int | None = None,
 ) -> Snapshot:
     """Atomically verify job ownership & non-cancellation, publish snapshot, and complete job.
@@ -791,6 +891,8 @@ def publish_snapshot_and_complete_job(
         files=files,
         chunks=chunks,
         symbols=symbols,
+        graph_nodes=graph_nodes,
+        graph_edges=graph_edges,
     )
     mark_job_completed(
         session,

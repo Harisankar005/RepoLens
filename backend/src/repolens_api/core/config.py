@@ -22,8 +22,8 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "RepoLens"
-    version: str = "0.3.0"
-    phase: str = "phase-3-hybrid-retrieval-rag"
+    version: str = "0.4.0"
+    phase: str = "phase-4-dependency-graph"
     env: Literal["development", "staging", "production", "test"] = "development"
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -104,6 +104,13 @@ class Settings(BaseSettings):
     rag_lexical_candidates: int = Field(default=30, ge=1, le=200)
     rag_final_top_k: int = Field(default=8, ge=1, le=30)
     rag_hnsw_ef_search: int = Field(default=80, ge=10, le=1000)
+
+    # --- Phase 4: Dependency Graph & Code Intelligence ---
+    graph_max_depth: int = Field(default=4, ge=1, le=8)
+    graph_max_nodes: int = Field(default=250, ge=10, le=1000)
+    graph_max_edges: int = Field(default=600, ge=10, le=3000)
+    graph_query_timeout_ms: int = Field(default=3000, ge=100, le=30000)
+    graph_rag_max_edges: int = Field(default=12, ge=0, le=50)
 
     gemini_api_key: SecretStr | None = Field(
         default=None,

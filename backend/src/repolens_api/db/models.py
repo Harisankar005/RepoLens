@@ -100,6 +100,8 @@ class Snapshot(Base):
     failed_file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     symbol_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    graph_node_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    graph_edge_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_source_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     clone_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     parse_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -508,4 +510,127 @@ class SnapshotEmbeddingState(Base):
     ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class GraphNode(Base):
+    """Snapshot-scoped dependency graph node (file, symbol, external module, or unresolved)."""
+
+    __tablename__ = "graph_nodes"
+    __table_args__ = (
+        UniqueConstraint("snapshot_id", "node_key", name="uq_graph_nodes_snapshot_key"),
+        CheckConstraint(
+            "node_type IN ('file', 'symbol', 'external_module', 'unresolved')",
+            name="ck_graph_nodes_type",
+        ),
+        CheckConstraint(
+            "in_degree >= 0 AND out_degree >= 0",
+            name="ck_graph_nodes_degrees",
+        ),
+        Index("ix_graph_nodes_snapshot_type", "snapshot_id", "node_type"),
+        Index("ix_graph_nodes_snapshot_file", "snapshot_id", "file_id"),
+        Index("ix_graph_nodes_snapshot_symbol", "snapshot_id", "symbol_id"),
+        Index("ix_graph_nodes_snapshot_in_degree", "snapshot_id", "in_degree"),
+        Index("ix_graph_nodes_repo_snapshot", "repository_id", "snapshot_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    node_key: Mapped[str] = mapped_column(String(640), nullable=False)
+    node_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    label: Mapped[str] = mapped_column(String(512), nullable=False)
+    qualified_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    language: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    file_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("files.id", ondelete="CASCADE"), nullable=True
+    )
+    symbol_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("symbols.id", ondelete="CASCADE"), nullable=True
+    )
+    file_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    start_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_external: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_unresolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    in_degree: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    out_degree: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
+class GraphEdge(Base):
+    """Snapshot-scoped directed dependency edge with resolution status and line provenance."""
+
+    __tablename__ = "graph_edges"
+    __table_args__ = (
+        UniqueConstraint("snapshot_id", "edge_uid", name="uq_graph_edges_snapshot_uid"),
+        CheckConstraint(
+            "edge_type IN ('imports', 'calls', 'inherits', 'implements')",
+            name="ck_graph_edges_type",
+        ),
+        CheckConstraint(
+            "target_kind IN ('internal', 'external', 'unresolved')",
+            name="ck_graph_edges_target_kind",
+        ),
+        CheckConstraint(
+            "resolution_status IN "
+            "('resolved_internal', 'resolved_external', 'ambiguous', 'unresolved')",
+            name="ck_graph_edges_resolution_status",
+        ),
+        CheckConstraint(
+            "confidence >= 0.0 AND confidence <= 1.0",
+            name="ck_graph_edges_confidence",
+        ),
+        Index("ix_graph_edges_snapshot_source", "snapshot_id", "source_node_id"),
+        Index("ix_graph_edges_snapshot_target", "snapshot_id", "target_node_id"),
+        Index("ix_graph_edges_snapshot_type", "snapshot_id", "edge_type"),
+        Index("ix_graph_edges_snapshot_kind", "snapshot_id", "target_kind"),
+        Index("ix_graph_edges_snapshot_source_file", "snapshot_id", "source_file_id"),
+        Index("ix_graph_edges_snapshot_target_file", "snapshot_id", "target_file_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    edge_uid: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_node_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("graph_nodes.id", ondelete="CASCADE"), nullable=False
+    )
+    target_node_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("graph_nodes.id", ondelete="CASCADE"), nullable=False
+    )
+    source_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("files.id", ondelete="CASCADE"), nullable=True
+    )
+    target_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("files.id", ondelete="SET NULL"), nullable=True
+    )
+    source_symbol_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("symbols.id", ondelete="SET NULL"), nullable=True
+    )
+    target_symbol_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("symbols.id", ondelete="SET NULL"), nullable=True
+    )
+    edge_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    resolution_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    target_identifier: Mapped[str] = mapped_column(String(512), nullable=False)
+    source_start_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_end_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    evidence_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
     )
