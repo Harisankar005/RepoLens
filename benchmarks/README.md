@@ -121,7 +121,7 @@ Executed against real Google Gemini APIs (`benchmarks/run_live_gemini_verificati
 
 ---
 
-## Measured Phase 4 Dependency Graph & Code Intelligence Results (2026-12-30)
+## Measured Phase 4 Dependency Graph & Code Intelligence Results (2026-12-30, Post-Remediation)
 
 Reproducible via:
 
@@ -132,30 +132,68 @@ backend/.venv/Scripts/python.exe benchmarks/run_phase4_benchmark.py \
   --output-csv benchmarks/results/phase4_graph_benchmark.csv
 ```
 
-Measured on Windows 11 (`Python 3.12.7`, `16` CPUs, live PostgreSQL 16 `pgvector`), full output in [phase4_graph_benchmark.json](results/phase4_graph_benchmark.json):
+Measured on Windows 11 (`Python 3.12.7`, `16` CPUs, peak process RSS `479.72 MiB` / `503,025,664` bytes, live PostgreSQL 16 `pgvector`), full output in [phase4_graph_benchmark.json](results/phase4_graph_benchmark.json) (pre-remediation baseline preserved in [phase4_baseline_v1.json](results/phase4_baseline_v1.json)):
 
-### 1. Synthetic Ground-Truth Extraction, Cycle & Impact Accuracy
+### 1. Extraction Evaluation (Before-and-After, Independent 5-Language & Real-Repo Stratified Sample)
 
-- **Extraction Precision / Recall (Python, TypeScript, Go, `21` annotated edges)**: `matched = 20 / 21`, **`precision = 0.8000`**, **`recall = 0.9524`**. The `5` extra predicted edges reflect valid secondary extractions (`self.boot()` -> `BaseWorker.boot`, `this.ping()` -> `BaseClient.ping`, `Storage implements typing.Protocol`, `py/base.py imports typing`, `lodash.default`); the `1` missed edge was default-import namespace member `lodash.trim` (classified under `lodash.default`).
-- **Tarjan SCC Cycle Detection**: `100%` (`expected_file_cycle_found = true`, `expected_symbol_cycle_found = true`, `1` file cycle + `1` symbol cycle detected).
-- **Static Blast-Radius Impact Accuracy**: `1.0000` (`3/3` across `py/base.py`, `ts/contracts.ts`, `go/core/core.go`).
+> [!NOTE]
+> All synthetic and real-repo sample annotations in Phase 4 were authored and verified against pinned source lines by an AI coding agent (`annotator_type: "ai_agent"`, `independent_human_verified: false`).
 
-### 2. Real-Repository Graph Construction, Resolution & Traversal Latency (Pinned Commits)
+| Evaluation Suite | TP | FP | FN | Precision | Recall | F1 | Resolution Coverage (Pred) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline v1 Synthetic (Pre-Remediation, 21 ann.) | 20 | 5 | 1 | 0.8000 | 0.9524 | 0.8696 | — |
+| Post-Fix on Original 21 Annotations | 21 | 4 | 0 | 0.8400 | **1.0000** | 0.9130 | 1.0000 |
+| Post-Fix on Corrected 25 Annotations | **25** | **0** | **0** | **1.0000** | **1.0000** | **1.0000** | 1.0000 |
+| Independent 5-Lang Fixture (`graph_independent_eval.json`) | 27 | 1 | 1 | 0.9643 | 0.9643 | 0.9643 | 0.7857 |
+| Real-Repo Stratified Sample (`graph_real_sample_eval.json`, 36 edges) | 36 | 0 | 0 | 1.0000 | 1.0000 | 1.0000 | 0.7500 (`27/36` non-ambig/unres) |
 
-| Repository | Commit SHA | Nodes | Edges | Extract (ms) | Persist (ms) | Resolution Rate | Unresolved / Ambiguous | File Cycles | Depth-1 Med (ms) | Depth-2 Med (ms) | Depth-2 p95 (ms) | Depth-3 p95 (ms) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `pallets/itsdangerous` | `672971d` | 288 | 463 | 77.93 | 387.62 | 70.84% (`197 int / 131 ext`) | 29.16% (`52 / 83`) | 0 | 6.14 | 13.72 | 14.89 | 18.83 |
-| `pallets/click` | `fb0a8e1` | 3,204 | 7,164 | 666.15 | 3,745.60 | 65.62% (`3,303 int / 1,398 ext`) | 34.38% (`1,574 / 889`) | 2 | 10.35 | 76.66 | 208.59 | 220.44 |
-| `gin-gonic/gin` | `83c3daf` | 2,752 | 9,757 | 881.89 | 3,954.69 | 64.35% (`2,031 int / 4,248 ext`) | 35.65% (`2,260 / 1,218`) | 0 | 10.65 | 110.73 | 195.82 | 191.08 |
-| `colinhacks/zod` | `43ef188` | 6,782 | 41,300 | 3,912.58 | 18,269.04 | 78.57% (`8,441 int / 24,010 ext`) | 21.43% (`8,496 / 353`) | 2 | 30.48 | 28.76 | 77.22 | 101.36 |
+- **Audit of Original 1 FN & 5 FP**:
+  - **1 FN + 1 FP (Genuine Bug Fixed)**: `import lodash from 'lodash'; lodash.trim(msg)` previously emitted `external:typescript:lodash.default` instead of `external:typescript:lodash.trim` because `default`-import member resolution evaluated `binding.imported_symbol or member`. Fixed generically in `graph/extractor.py`; also fixed qualified `inherits`/`implements` `module_specifier` in `graph/ast_hints.py` (`t.Generic`, `http.ResponseWriter`, `encoding.TextUnmarshaler`) and referenced `variable`/`constant` symbol node promotion.
+  - **4 Remaining Original FP (Annotation Gaps)**: `FileWorker.write -> BaseWorker.boot`, `ApiClient.log -> BaseClient.ping`, `Storage -> typing.Protocol`, and `py/base.py -> typing` are all genuine AST edges omitted from the initial 21-edge list.
+- **Independent 5-Language Per-Status Breakdown (`python`, `javascript`, `typescript`, `tsx`, `go`)**:
+  - `resolved_internal`: `TP=13, FP=0, FN=0` (`P=1.0000, R=1.0000, F1=1.0000`)
+  - `resolved_external`: `TP=9, FP=0, FN=0` (`P=1.0000, R=1.0000, F1=1.0000`)
+  - `ambiguous`: `TP=1, FP=0, FN=1` (`P=1.0000, R=0.5000, F1=0.6667` — untyped TS `widget.render('ok')` had only one concrete `method` symbol when interface `Renderer.render` is `method_signature`, so static lookup marked it `unresolved` rather than `ambiguous`)
+  - `unresolved`: `TP=4, FP=1, FN=0` (`P=0.8000, R=1.0000, F1=0.8889`)
+- **Tarjan SCC Cycle Detection & Static Impact Accuracy**: `100%` (`expected_file_cycle_found = true`, `expected_symbol_cycle_found = true`, impact accuracy `1.0000` across `3/3` checks).
 
-- **PostgreSQL Storage Overhead (`graph_nodes` + `graph_edges` including indexes)**: `37.62 MB` (`graph_nodes`) + `130.42 MB` (`graph_edges`) = `168.03 MB` total across all benchmark snapshots.
-- **Single-Query Analysis Latencies**: Cycle detection `9.44 ms` (`itsdangerous`) – `383.26 ms` (`zod`); Impact analysis `6.85 ms` (`zod`) – `186.27 ms` (`click`); Shortest path `6.22 ms` (`itsdangerous`) – `217.49 ms` (`zod`).
+### 2. Real-Repository Graph Sizes, Cycles & Per-Operation Performance (Pinned Commits)
 
-### 3. Graph-Assisted vs. Ordinary RAG (`deterministic_test`, `n = 5` dependency questions)
+**Cycle Scope Definitions:**
+- **Total Repository Cycles (`node_type=None`)**: SCCs over all internal nodes (`file` + `symbol`) and all internal edges (`imports`, `calls`, `inherits`, `implements`), including cross-type edges (`file <-> symbol`).
+- **File-Level Cycles (`node_type="file"`)**: SCCs restricted strictly to `file` nodes and `file -> file` edges (primarily `imports`).
+- **Symbol-Level Cycles (`node_type="symbol"`)**: SCCs restricted strictly to `symbol` nodes and `symbol -> symbol` edges (`calls`, `inherits`, `implements`).
 
-- **Ordinary RAG**: `5/5` verified answered, median `97.12 ms` (p95 `231.17 ms`).
-- **Graph-Assisted RAG**: `5/5` verified answered, `12.0` average bounded static edges injected per query (`60` total), median `113.51 ms` (p95 `275.32 ms`, `+16.4 ms` median overhead). No live paid Gemini calls were run in Phase 4 benchmarking.
+| Repository | Nodes | Edges | Resolution Rate | Cycles (Total / File / Symbol) | Summary p50 / p95 (ms, rows) | Cycles (File) p50 (ms, rows) | Depth-2 NB p50 / p95 (ms, rows) | Deps Out / In p50 (ms) | Shortest Path p50 (ms) | Impact p50 (ms, trunc) |
+| --- | ---: | ---: | ---: | --- | --- | --- | --- | --- | --- | --- |
+| `pallets/itsdangerous` | 289 | 463 | 70.41% | `0 / 0 / 0` | `14.62 / 27.45` (`46`) | `7.45` (`118`) | `31.77 / 33.68` (`192.3`) | `14.34 / 13.94` | `10.92` | `19.19` (`0/8`) |
+| `pallets/click` | 3,201 | 7,165 | 66.06% | `2 / 2 / 0` | `23.70 / 26.76` (`44`) | `41.26` (`748`) | `93.01 / 117.33` (`585.9`) | `30.75 / 61.82` | `16.76` | `100.30` (`6/8`) |
+| `gin-gonic/gin` | 2,755 | 9,758 | 64.49% | `1 / 0 / 1` | `24.99 / 26.42` (`40`) | `13.44` (`199`) | `78.86 / 218.22` (`506.4`) | `16.56 / 11.59` | `11.89` | `14.73` (`1/8`) |
+| `colinhacks/zod` | 6,788 | 41,300 | 78.58% | `14 / 2 / 12` | `61.68 / 62.57` (`47`) | `170.62` (`5,888`) | `50.60 / 52.57` (`327.8`) | `82.00 / 5.37` | `155.25` | `6.98` (`1/8`) |
+
+### 3. Synthetic High-Degree, Dense & Giant-SCC Scale Benchmarks
+
+| Scenario | Nodes | Edges | Summary p50 (ms, rows) | Cycles Total p50 (ms, trunc) | Depth-2 NB p50 / p95 (ms, rows, trunc) | Shortest Path p50 (ms, statuses) | Impact p50 (ms, trunc) | Peak Alloc (MiB) |
+| --- | ---: | ---: | --- | --- | --- | --- | --- | ---: |
+| `synthetic_star_hub_1000` | 1,002 | 1,000 | `168.65` (`3,017`) | `43.02` (`0/3`) | `52.13 / 100.74` (`302.8`, `6/6`) | `5.50` (`1 found, 4 not_found, 1 limit_reached`) | `9.44` (`0/6`) | `1.3531` |
+| `synthetic_dense_2500` | 100 | 2,500 | `136.35` (`5,115`) | `80.41` (`3/3` cap) | `89.48 / 94.40` (`667.5`, `6/6`) | `8.69` (`5 found`) | `87.09` (`6/6`) | `1.6893` |
+| `synthetic_giant_scc_500` | 500 | 1,500 | `148.01` (`3,515`) | `59.94` (`3/3` cap) | `20.90 / 25.26` (`67.0`, `0/6`) | `7.24` (`5 found`) | `21.40` (`0/6`) | `0.7438` |
+
+- **PostgreSQL Graph Storage Overhead (Cumulative Across Benchmark Snapshots in Dev DB, Indexes Included)**:
+  - `graph_nodes`: `20,258,816` B heap + `31,391,744` B indexes = **`51,691,520` B (`49.30 MiB` / `51.69 MB`)**
+  - `graph_edges`: `103,841,792` B heap + `83,763,200` B indexes = **`187,670,528` B (`178.98 MiB` / `187.67 MB`)**
+  - **Combined**: **`239,362,048` B (`228.27 MiB` / `239.36 MB`)**, measured via `pg_total_relation_size` (heap + TOAST + B-tree/GIN indexes).
+
+### 4. Graph-Assisted vs. Ordinary RAG (`10q` Offline + `5q` Bounded Live Gemini + Safety Checks)
+
+- **Offline Dependency Suite (`deterministic_test`, `n = 10` across multi-hop, reverse-dep, inheritance, cyclic, unanswerable)**:
+  - Ordinary RAG: `7/8` answerable, `2/2` abstention (`balanced_accuracy = 0.9375`, source file hit `0.7500`), `p50 = 118.25 ms`, `p95 = 197.88 ms`.
+  - Graph-Assisted RAG: `7/8` answerable, `2/2` abstention (`balanced_accuracy = 0.9375`, source file hit `0.7500`, `9.6` avg edges injected), `p50 = 137.57 ms`, `p95 = 266.80 ms` (`+19.3 ms` p50 overhead), SSE completed `4/4`.
+- **Bounded Live Gemini Evaluation (`gemini-3.5-flash-lite`, `n = 5` on `pallets/itsdangerous` in lexical+graph mode, zero extra embedding charges)**:
+  - Ordinary RAG: `2/4` answerable, `1/1` abstention (`balanced_accuracy = 0.7500`, source file hit `0.5000`), `p50 = 1,695.28 ms`, `p95 = 2,786.83 ms`.
+  - Graph-Assisted RAG: `2/4` answerable, `1/1` abstention (`balanced_accuracy = 0.7500`, source file hit `0.5000`, `9.6` avg edges injected), `p50 = 1,150.08 ms`, `p95 = 1,284.89 ms`, SSE completed `2/2`.
+  - **Honest Trade-Off**: Graph augmentation injects verified 1-hop static context without violating Phase 3 citation or abstention gates, and shows **no recall improvement** when the underlying lexical retriever misses required `[E#]` source chunks because the server citation gate strictly rejects claims unsupported by `[E#]` source excerpts.
+- **Safety Isolation Checks**: `cross_snapshot_graph_isolated = true`, `prompt_injection_isolated = true`.
 
 ---
 

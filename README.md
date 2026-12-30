@@ -12,15 +12,15 @@ RepoLens is a local-first codebase intelligence platform that clones public GitH
   - Configurable Reciprocal Rank Fusion (`RRF_K=60`) with rank provenance (`dense_rank`, `lexical_rank`, `fused_rank`) and token-budget context packing.
 - **Dependency Graph & Code Intelligence (Phase 4)**:
   - Static Tree-sitter extraction of `imports`, `calls`, `inherits`, and `implements` edges across Python, JavaScript, TypeScript, TSX, and Go with internal/external/unresolved classification, confidence scores, and line provenance.
-  - Deterministic PostgreSQL `graph_nodes` and `graph_edges` (`0004_phase4_dependency_graph`) published atomically inside fenced snapshot transactions.
-  - Bounded BFS neighborhood exploration, shortest paths, reverse dependents, Tarjan SCC cycle detection, top hubs, and static blast-radius impact analysis.
-  - Interactive React Graph Explorer with progressive neighborhood loading, zoom/pan, node search, language/edge filtering, impact mode, cycles view, and source/line navigation.
+  - Deterministic PostgreSQL `graph_nodes` and `graph_edges` (`0004` + `0005` composite snapshot/repository foreign-key integrity and precomputed SCC metadata) published atomically inside attempt-token-fenced snapshot transactions.
+  - Bounded SQL traversal with chunked `IN` clauses, keyset cursor pagination, explicit node/edge/depth/time budgets (distinguishing confirmed `not_found` shortest paths from `limit_reached`), per-SCC cycle edge attribution, giant-SCC response caps, and O(1) precomputed graph summaries.
+  - Interactive React Graph Explorer with progressive neighborhood loading, zoom/pan, node search, language/edge filtering, impact mode, cycles view (distinguishing local subgraph vs. full-snapshot SCC scope), and source/line navigation.
   - Bounded snapshot-scoped graph context injected into RAG prompts as explicitly marked static inference while preserving Phase 3 sufficiency and citation verification gates.
 - **Citation-Backed & Streaming Q&A (SSE)**:
   - Prompt-injection-resistant evidence framing (`<untrusted_repository_evidence>`).
   - Server-side verification of every citation against chunk identity, repository, snapshot commit SHA, file path, symbol, and source line range, plus bounded 1-pass repair and `insufficient_evidence` abstention.
   - Interactive React dashboard for embedding readiness, dense/lexical/hybrid search, dependency graph exploration, streaming Q&A, clickable inline citations, line-highlighted source viewer, and immutable GitHub links.
-- **Reproducible Evaluation & Benchmarks**: Phase 3 retrieval/RAG benchmarks (`benchmarks/run_phase3_benchmark.py`, `benchmarks/run_live_gemini_verification.py`, AI-agent-performed semantic citation audit `benchmarks/manual_citation_review.json`) and Phase 4 synthetic + 4-repo graph benchmark (`benchmarks/run_phase4_benchmark.py`).
+- **Reproducible Evaluation & Benchmarks**: Phase 3 retrieval/RAG benchmarks (`benchmarks/run_phase3_benchmark.py`, `benchmarks/run_live_gemini_verification.py`, AI-agent-performed semantic citation audit `benchmarks/manual_citation_review.json`) and Phase 4 extraction, cycle, scale, and graph-RAG benchmarks (`benchmarks/run_phase4_benchmark.py`, `benchmarks/graph_independent_eval.json`, `benchmarks/graph_real_sample_eval.json`).
 
 ## Selected Models & Configuration
 

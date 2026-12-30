@@ -33,15 +33,15 @@ Each phase is built strictly incrementally and verified against real running ser
 - [x] Interactive Search, Streaming Q&A, clickable citations, line-highlighted source viewer, and immutable GitHub links
 - [x] 69-question verified evaluation dataset (`dev` + `held_out`), 30-question balanced answerability dataset, two-stage lexical CTE performance optimization, live Gemini end-to-end verification + AI-agent-performed semantic citation audit, and full unit/integration/E2E coverage
 
-## Phase 4: Dependency Graph & Code Intelligence (Complete — PR #3 Pending Review)
+## Phase 4: Dependency Graph & Code Intelligence (Complete — PR #3 Release-Gate Remediated)
 
 - [x] Tree-sitter multi-language dependency extraction (`python`, `javascript`, `typescript`, `tsx`, `go`) for `imports`, `calls`, `inherits`, and `implements` with internal/external/unresolved classification and source line provenance
-- [x] PostgreSQL-backed `graph_nodes` and `graph_edges` (`0004_phase4_dependency_graph`) with deterministic identifiers, deduplication, and atomic fenced snapshot publication
-- [x] Snapshot-scoped graph analysis engine: bounded BFS neighborhoods, direct/transitive incoming & outgoing lookup, shortest paths, Tarjan SCC cycle detection, top hubs, and static blast-radius impact analysis
+- [x] PostgreSQL-backed `graph_nodes` and `graph_edges` (`0004` + `0005` composite snapshot/repository foreign keys, kind-consistency checks, and precomputed snapshot SCC metadata) published atomically with cancellation/deadline enforcement
+- [x] Resource-bounded snapshot-scoped graph analysis engine: chunked `IN` batches, keyset cursor pagination, explicit node/edge/depth/time budgets (`found` vs. `not_found` vs. `limit_reached` shortest paths), per-SCC edge cycle checks, giant-SCC response caps, and O(1) precomputed summaries
 - [x] Versioned graph REST APIs (`/graph/summary`, `/graph/nodes`, `/graph/neighborhood`, `/graph/dependencies`, `/graph/dependents`, `/graph/paths`, `/graph/impact`, `/graph/cycles`)
-- [x] Interactive Dependency Graph Explorer (zoom, pan, node search, edge/language filtering, impact mode, cycles view, line-range source links, accessible light/dark themes)
+- [x] Interactive Dependency Graph Explorer (zoom, pan, node search, edge/language filtering, impact mode, cycles view with local vs. snapshot SCC scope distinction, line-range source links, accessible light/dark themes)
 - [x] Bounded, snapshot-isolated graph context integration in RAG Q&A preserving Phase 3 sufficiency and citation verification gates
-- [x] Reproducible Phase 4 synthetic ground-truth + 4-repo pinned benchmark harness (`benchmarks/run_phase4_benchmark.py`) and full unit/integration/E2E/Docker verification
+- [x] Reproducible Phase 4 synthetic, independent 5-language, stratified real-repo sample, synthetic scale, and graph-RAG benchmark harness (`benchmarks/run_phase4_benchmark.py`) and full unit/integration/E2E/Docker verification
 
 ## Phase 5: Incremental Sync, Multi-Repo Scale & Hardening (Planned)
 
