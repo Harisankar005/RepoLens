@@ -21,6 +21,7 @@ from repolens_api.ai.embeddings import (
     EmbeddingDocumentRequest,
     build_embedding_cache_key,
     format_chunk_for_embedding,
+    settings_embedding_space_version,
 )
 from repolens_api.core.config import Settings
 from repolens_api.core.exceptions import EmbeddingNotReadyError
@@ -251,7 +252,7 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
                 repository_id=repo_id,
                 model_name="gemini-embedding-001",
                 dimensions=1536,
-                config_version="emb-v1",
+                config_version=settings_embedding_space_version(settings),
             )
         )
         assert total_before >= 3
@@ -263,8 +264,10 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
         hash_first = build_embedding_cache_key(
             model_name="gemini-embedding-001",
             dimensions=1536,
-            config_version="emb-v1",
+            config_version=settings_embedding_space_version(settings),
             input_text=fmt_first,
+            task_type=provider.document_task_type,
+            provider_name=provider.provider_name,
         )
         first_batch = await provider.embed_documents(
             [EmbeddingDocumentRequest(input_hash=hash_first, text=fmt_first)]
@@ -279,7 +282,7 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
                     snapshot_id=snap_id,
                     model_name="gemini-embedding-001",
                     dimensions=1536,
-                    config_version="emb-v1",
+                    config_version=settings_embedding_space_version(settings),
                     max_attempts=1,
                 ).id
             )
@@ -312,7 +315,7 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
                     snapshot_id=snap_id,
                     model_name="gemini-embedding-001",
                     dimensions=1536,
-                    config_version="emb-v1",
+                    config_version=settings_embedding_space_version(settings),
                     max_attempts=2,
                 ).id
             )
@@ -336,7 +339,7 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
                         repository_id=repo_id,
                         model_name="gemini-embedding-001",
                         dimensions=1536,
-                        config_version="emb-v1",
+                        config_version=settings_embedding_space_version(settings),
                         input_hash=hash_first,
                         vector=first_batch.vectors_by_hash[hash_first],
                         token_count=10,
@@ -374,7 +377,7 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
                 snapshot_id=snap_id,
                 model_name="gemini-embedding-001",
                 dimensions=1536,
-                config_version="emb-v1",
+                config_version=settings_embedding_space_version(settings),
             )
         )
         assert state is not None and state.status == "ready"
@@ -392,7 +395,7 @@ async def test_embedding_deduplication_resumability_compatibility_and_failure_is
                     query_vector=q_vec_768,
                     model_name="gemini-embedding-001",
                     dimensions=768,
-                    config_version="emb-v1",
+                    config_version=settings_embedding_space_version(settings),
                     top_k=5,
                 )
             )
@@ -471,7 +474,7 @@ async def test_cross_repo_isolation_hnsw_vs_exact_lexical_hybrid_and_rag_e2e(
                         snapshot_id=snap_a_id,
                         model_name=settings.embedding_model,
                         dimensions=settings.embedding_dimensions,
-                        config_version=settings.embedding_config_version,
+                        config_version=settings_embedding_space_version(settings),
                         max_attempts=2,
                     ).id
                 )
@@ -484,7 +487,7 @@ async def test_cross_repo_isolation_hnsw_vs_exact_lexical_hybrid_and_rag_e2e(
                         snapshot_id=snap_b_id,
                         model_name=settings.embedding_model,
                         dimensions=settings.embedding_dimensions,
-                        config_version=settings.embedding_config_version,
+                        config_version=settings_embedding_space_version(settings),
                         max_attempts=2,
                     ).id
                 )

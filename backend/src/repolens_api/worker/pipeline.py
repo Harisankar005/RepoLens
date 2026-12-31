@@ -13,12 +13,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from sqlalchemy.orm import Session
+
 from repolens_api.ai.embeddings import (
     EMBEDDING_INPUT_FORMAT_VERSION,
     build_embedding_cache_key,
     format_chunk_for_embedding,
     resolve_document_task_type,
     resolve_max_input_chars,
+    settings_embedding_space_version,
 )
 from repolens_api.core.config import Settings
 from repolens_api.core.exceptions import (
@@ -28,7 +31,12 @@ from repolens_api.core.exceptions import (
     ValidationError,
 )
 from repolens_api.db.base import utcnow
-from repolens_api.db.embedding_store import ChunkForEmbedding, find_existing_cached_hashes
+from repolens_api.db.embedding_store import (
+    ChunkForEmbedding,
+    create_embedding_job,
+    find_existing_cached_hashes,
+    get_snapshot_embedding_state,
+)
 from repolens_api.db.models import Snapshot
 from repolens_api.db.repository_store import (
     BaseSnapshotFileData,
@@ -134,6 +142,7 @@ class PipelineExecutionResult:
     error_code: str | None = None
     indexing_mode: str = "full"
     base_snapshot_id: uuid.UUID | None = None
+    followup_embedding_job_id: uuid.UUID | None = None
 
 
 def _sanitize_error(exc: Exception) -> tuple[str, str, bool]:
@@ -207,7 +216,7 @@ def _count_reusable_embeddings_impl(
             build_embedding_cache_key(
                 model_name=settings.embedding_model,
                 dimensions=settings.embedding_dimensions,
-                config_version=settings.embedding_config_version,
+                config_version=settings_embedding_space_version(settings),
                 input_text=formatted,
                 task_type=task_type,
                 provider_name=settings.embedding_provider,
@@ -220,7 +229,7 @@ def _count_reusable_embeddings_impl(
             input_hashes=chunk_hashes,
             model_name=settings.embedding_model,
             dimensions=settings.embedding_dimensions,
-            config_version=settings.embedding_config_version,
+            config_version=settings_embedding_space_version(settings),
         )
     return sum(1 for h in chunk_hashes if h in cached)
 
@@ -274,6 +283,7 @@ class IndexingPipeline:
         db: Database,
         redis_cancel_check: Callable[[uuid.UUID], bool] | None = None,
         clone_strategy: CloneStrategy | None = None,
+        schedule_followup_embeddings: bool = False,
     ) -> None:
         self._settings = settings
         self._db = db
@@ -283,6 +293,47 @@ class IndexingPipeline:
             max_repo_size_bytes=settings.max_repo_size_bytes,
         )
         self._clone_strategy = clone_strategy
+        self._schedule_followup_embeddings = schedule_followup_embeddings
+
+    def _prepare_followup_embedding(
+        self,
+        session: Session,
+        *,
+        repo_id: uuid.UUID,
+        base_id: uuid.UUID | None,
+        snapshot_id: uuid.UUID,
+    ) -> uuid.UUID | None:
+        """Record follow-up work in the snapshot publication transaction, before retention."""
+        settings = self._settings
+        if (
+            not self._schedule_followup_embeddings
+            or not settings.auto_embed_on_incremental
+            or base_id is None
+            or base_id == snapshot_id
+            or not (
+                settings.embedding_provider == "deterministic_test" or settings.has_gemini_key()
+            )
+        ):
+            return None
+        state = get_snapshot_embedding_state(
+            session,
+            snapshot_id=base_id,
+            model_name=settings.embedding_model,
+            dimensions=settings.embedding_dimensions,
+            config_version=settings_embedding_space_version(settings),
+        )
+        if state is None or state.status not in {"ready", "partial", "in_progress"}:
+            return None
+        job = create_embedding_job(
+            session,
+            repository_id=repo_id,
+            snapshot_id=snapshot_id,
+            model_name=settings.embedding_model,
+            dimensions=settings.embedding_dimensions,
+            config_version=settings_embedding_space_version(settings),
+            max_attempts=settings.job_max_attempts,
+        )
+        return job.id
 
     async def execute_claimed_job(
         self,
@@ -1057,6 +1108,9 @@ class IndexingPipeline:
                         reused_embeddings=reused_embeddings,
                     )
                     snapshot_id = snapshot.id
+                    followup_embedding_job_id = self._prepare_followup_embedding(
+                        session, repo_id=repo_id, base_id=base_snap_id, snapshot_id=snapshot_id
+                    )
 
                 # Apply retention policy safely outside the publication transaction.
                 try:
@@ -1079,6 +1133,7 @@ class IndexingPipeline:
                 snapshot_id=snapshot_id,
                 indexing_mode=effective_mode,
                 base_snapshot_id=base_snap_id,
+                followup_embedding_job_id=followup_embedding_job_id,
             )
 
         except StaleAttemptError:

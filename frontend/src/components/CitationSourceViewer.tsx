@@ -16,7 +16,7 @@ export function CitationSourceViewer({
   evidenceId,
   onClose,
 }: CitationSourceViewerProps) {
-  const [detail, setDetail] = useState<ChunkDetailResponse | null>(null);
+  const [loadedDetail, setDetail] = useState<ChunkDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,12 +24,13 @@ export function CitationSourceViewer({
     const controller = new AbortController();
     setLoading(true);
     setError(null);
+    setDetail(null);
     void (async () => {
       try {
         const res = await getChunkDetail(repoId, chunkId, controller.signal);
-        setDetail(res);
+        if (!controller.signal.aborted) setDetail(res);
       } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
         setError(err instanceof Error ? err.message : "Failed to load cited source excerpt.");
       } finally {
         if (!controller.signal.aborted) {
@@ -40,9 +41,23 @@ export function CitationSourceViewer({
     return () => controller.abort();
   }, [repoId, chunkId]);
 
-  const citedLines = detail ? detail.source_text.split(/\r?\n/) : [];
-  const beforeLines = detail?.context_before ? detail.context_before.split(/\r?\n/) : [];
-  const afterLines = detail?.context_after ? detail.context_after.split(/\r?\n/) : [];
+  const detail = loadedDetail?.chunk_id === chunkId && loadedDetail.repository_id === repoId
+    ? loadedDetail : null;
+  function numberedLines(text: string | null | undefined, start: number, end: number) {
+    if (!text) return [];
+    const lines = text.split(/\r?\n/);
+    if (lines.at(-1) === "") lines.pop();
+    return lines.map((line, idx) => ({ line, lineNum: start + idx }))
+      .filter(({ lineNum }) => lineNum <= end);
+  }
+  const citedLines = detail ? numberedLines(detail.source_text, detail.start_line, detail.end_line) : [];
+  const beforeLines = detail ? numberedLines(
+    detail.context_before, detail.context_start_line,
+    Math.min(detail.context_before_end_line ?? detail.start_line - 1, detail.start_line - 1),
+  ) : [];
+  const afterLines = detail ? numberedLines(
+    detail.context_after, detail.context_after_start_line ?? detail.end_line + 1, detail.context_end_line,
+  ).filter(({ lineNum }) => lineNum > detail.end_line) : [];
 
   return (
     <section
@@ -112,8 +127,7 @@ export function CitationSourceViewer({
         <div className="mt-3 max-h-96 overflow-auto rounded-lg border border-current/15 bg-slate-950/5 font-mono text-xs dark:bg-slate-950/60">
           <table className="w-full border-collapse">
             <tbody>
-              {beforeLines.map((line, idx) => {
-                const lineNum = detail.context_start_line + idx;
+              {beforeLines.map(({ line, lineNum }) => {
                 return (
                   <tr key={`before-${lineNum}`} className="text-secondary opacity-70">
                     <td className="w-12 select-none border-r border-current/10 px-2 py-0.5 text-right">
@@ -124,8 +138,7 @@ export function CitationSourceViewer({
                 );
               })}
 
-              {citedLines.map((line, idx) => {
-                const lineNum = detail.start_line + idx;
+              {citedLines.map(({ line, lineNum }) => {
                 return (
                   <tr
                     key={`cited-${lineNum}`}
@@ -139,8 +152,7 @@ export function CitationSourceViewer({
                 );
               })}
 
-              {afterLines.map((line, idx) => {
-                const lineNum = detail.end_line + 1 + idx;
+              {afterLines.map(({ line, lineNum }) => {
                 return (
                   <tr key={`after-${lineNum}`} className="text-secondary opacity-70">
                     <td className="w-12 select-none border-r border-current/10 px-2 py-0.5 text-right">

@@ -52,6 +52,7 @@ from alembic.config import Config  # noqa: E402
 from sqlalchemy import select, text  # noqa: E402
 
 from repolens_api.ai.embeddings import DeterministicTestEmbeddingProvider  # noqa: E402
+from repolens_api.ai.embeddings import settings_embedding_space_version
 from repolens_api.core.config import Settings  # noqa: E402
 from repolens_api.db.embedding_store import (  # noqa: E402
     claim_embedding_job,
@@ -495,7 +496,7 @@ async def _embed_snapshot_offline(
             snapshot_id=snapshot_id,
             model_name=settings.embedding_model,
             dimensions=settings.embedding_dimensions,
-            config_version=settings.embedding_config_version,
+            config_version=settings_embedding_space_version(settings),
             max_attempts=2,
         )
         claimed = claim_embedding_job(session, job_id=ejob.id, worker_id="bench-emb")
@@ -722,7 +723,7 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                         db, run_emb_settings, repo_dir, repo_id=r_inc_id, mode="auto"
                     )
                     assert snap1_id is not None
-                    emb_base = await _embed_snapshot_offline(
+                    await _embed_snapshot_offline(
                         db, run_emb_settings, repo_id=r_inc_id, snapshot_id=snap1_id
                     )
 
@@ -739,11 +740,11 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
 
                     emb_inc = (
                         {
-                            "embedding_ms": 0.0,
+                            "embedding_ms": None,
                             "provider_requests": 0,
-                            "cache_hits": emb_base["unique_inputs"],
-                            "unique_inputs": emb_base["unique_inputs"],
-                            "cache_hit_rate": 1.0,
+                            "cache_hits": None,
+                            "unique_inputs": None,
+                            "cache_hit_rate": None,
                         }
                         if scenario_name == "no_change_update"
                         else await _embed_snapshot_offline(
@@ -781,9 +782,9 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                         emb_eq = _check_embedding_equivalence(
                             session,
                             inc_snapshot_id=snap_inc_id,
-                            inc_config_version=run_emb_settings.embedding_config_version,
+                            inc_config_version=settings_embedding_space_version(run_emb_settings),
                             full_snapshot_id=snap_full_id,
-                            full_config_version=full_emb_settings.embedding_config_version,
+                            full_config_version=settings_embedding_space_version(full_emb_settings),
                         )
                         last_eq = {
                             "scenario": scenario_name,
@@ -828,6 +829,7 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
                             "embedding_full_requests": emb_full["provider_requests"],
                             "embedding_inc_requests": emb_inc["provider_requests"],
                             "embedding_request_reduction_pct": req_reduction_pct,
+                            "embedding_execution_skipped": scenario_name == "no_change_update",
                             "embedding_cache_hits": emb_inc["cache_hits"],
                             "embedding_cache_hit_rate": emb_inc["cache_hit_rate"],
                         }
@@ -1481,6 +1483,7 @@ def _write_outputs(
                 "embedding_full_requests",
                 "embedding_inc_requests",
                 "embedding_request_reduction_pct",
+                "embedding_execution_skipped",
                 "embedding_cache_hits",
                 "embedding_cache_hit_rate",
                 "graph_recompute_ms",
@@ -1510,6 +1513,7 @@ def _write_outputs(
                     row.get("embedding_full_requests", ""),
                     row.get("embedding_inc_requests", ""),
                     row.get("embedding_request_reduction_pct", ""),
+                    row.get("embedding_execution_skipped", ""),
                     row.get("embedding_cache_hits", ""),
                     row.get("embedding_cache_hit_rate", ""),
                     row.get("graph_recompute_ms", ""),

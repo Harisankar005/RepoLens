@@ -236,13 +236,31 @@ class RedisJobQueue:
             count=count,
         )
 
+    async def _ack_and_delete(self, stream: str, group: str, message_id: str) -> None:
+        # Each RepoLens stream has one consumer group. Delete only a message
+        # acknowledged by that group, atomically, so pending and unread entries
+        # are never removed and a crash cannot leave new acknowledged entries.
+        await self._client.eval(
+            """
+            local acked = redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
+            if acked == 1 then
+                redis.call('XDEL', KEYS[1], ARGV[2])
+            end
+            return acked
+            """,
+            1,
+            stream,
+            group,
+            message_id,
+        )
+
     async def ack_job(self, message_id: str) -> None:
-        """Acknowledge a processed indexing stream message."""
-        await self._client.xack(STREAM_KEY, CONSUMER_GROUP, message_id)
+        """Acknowledge and remove a processed indexing stream message."""
+        await self._ack_and_delete(STREAM_KEY, CONSUMER_GROUP, message_id)
 
     async def ack_embedding_job(self, message_id: str) -> None:
-        """Acknowledge a processed embedding stream message."""
-        await self._client.xack(EMBEDDING_STREAM_KEY, EMBEDDING_CONSUMER_GROUP, message_id)
+        """Acknowledge and remove a processed embedding stream message."""
+        await self._ack_and_delete(EMBEDDING_STREAM_KEY, EMBEDDING_CONSUMER_GROUP, message_id)
 
     async def set_cancel_flag(self, job_id: uuid.UUID, *, ttl_seconds: int = 3600) -> None:
         """Publish a fast cancellation signal in Redis for running workers."""

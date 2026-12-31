@@ -1,4 +1,4 @@
-import { FormEvent, Fragment, useId, useMemo, useRef, useState } from "react";
+import { FormEvent, Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ExternalLink,
@@ -99,6 +99,8 @@ export function AskCodebasePanel({
 
   const abortRef = useRef<AbortController | null>(null);
 
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   const exampleQuestions = useMemo(
     () => buildExampleQuestions(repoOwner, repoName, languages, files, symbols),
     [repoOwner, repoName, languages, files, symbols],
@@ -119,6 +121,7 @@ export function AskCodebasePanel({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const isCurrent = () => abortRef.current === controller && !controller.signal.aborted;
 
     setStreaming(true);
     setError(null);
@@ -133,14 +136,16 @@ export function AskCodebasePanel({
         repoId,
         { question: trimmed, mode, top_k: 8, snapshot_id: snapshotId ?? undefined },
         {
-          onRetrieval: (payload) => setRetrievalInfo(payload),
-          onDelta: (delta) => setAnswerText((prev) => prev + delta),
-          onCitations: (payload) => setCitationInfo(payload),
+          onRetrieval: (payload) => { if (isCurrent()) setRetrievalInfo(payload); },
+          onDelta: (delta) => { if (isCurrent()) setAnswerText((prev) => prev + delta); },
+          onCitations: (payload) => { if (isCurrent()) setCitationInfo(payload); },
           onDone: (payload) => {
+            if (!isCurrent()) return;
             setDoneInfo(payload);
             setAnswerText(payload.answer);
           },
           onError: (errPayload) => {
+            if (!isCurrent()) return;
             setAnswerText("");
             setCitationInfo(null);
             setDoneInfo(null);
@@ -150,6 +155,7 @@ export function AskCodebasePanel({
         controller.signal,
       );
     } catch (err) {
+      if (!isCurrent()) return;
       if (err instanceof DOMException && err.name === "AbortError") {
         setAnswerText("");
         setCitationInfo(null);
@@ -162,8 +168,8 @@ export function AskCodebasePanel({
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        setStreaming(false);
       }
-      setStreaming(false);
     }
   }
 
@@ -176,6 +182,10 @@ export function AskCodebasePanel({
     abortRef.current?.abort();
     abortRef.current = null;
     setStreaming(false);
+    setAnswerText("");
+    setCitationInfo(null);
+    setDoneInfo(null);
+    setSelectedCitation(null);
   }
 
   function renderAnswerWithCitations(text: string) {
@@ -345,7 +355,7 @@ export function AskCodebasePanel({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
                 Insufficient evidence was found in the indexed repository snapshot to fully
-                support a verified answer.
+                support an answer with valid citations.
               </span>
             </div>
           )}
@@ -359,7 +369,7 @@ export function AskCodebasePanel({
           {citationInfo && citationInfo.citations.length > 0 && (
             <div className="border-t border-current/10 pt-3">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-secondary">
-                Verified Source Citations ({citationInfo.citations.length})
+                Source Citations (provenance checked) ({citationInfo.citations.length})
               </h4>
               <ul className="mt-2 grid gap-2 sm:grid-cols-2">
                 {citationInfo.citations.map((cit) => (

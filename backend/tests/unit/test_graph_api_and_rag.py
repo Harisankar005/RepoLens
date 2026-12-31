@@ -49,7 +49,7 @@ async def test_graph_api_validation_and_not_found_handling(
         return fn(session)
 
     fake_db.run_in_session = _run_in_session
-    monkeypatch.setattr("repolens_api.api.routes.graph.get_repository", lambda _s, _rid: None)
+    monkeypatch.setattr("repolens_api.api.snapshots.get_repository", lambda _s, _rid: None)
     client._transport.app.state.database = fake_db  # type: ignore[attr-defined]
 
     nf = await client.get(f"/api/v1/repositories/{repo_id}/graph/summary")
@@ -67,9 +67,7 @@ async def test_graph_api_validation_and_not_found_handling(
         created_at=now,
         updated_at=now,
     )
-    monkeypatch.setattr(
-        "repolens_api.api.routes.graph.get_repository", lambda _s, _rid: repo_no_snap
-    )
+    monkeypatch.setattr("repolens_api.api.snapshots.get_repository", lambda _s, _rid: repo_no_snap)
     no_snap_res = await client.get(f"/api/v1/repositories/{repo_id}/graph/summary")
     assert no_snap_res.status_code == 409
     assert no_snap_res.json()["error"]["code"] == "snapshot_not_ready"
@@ -85,7 +83,7 @@ async def test_graph_api_validation_and_not_found_handling(
         updated_at=now,
     )
     monkeypatch.setattr(
-        "repolens_api.api.routes.graph.get_repository", lambda _s, _rid: repo_with_snap
+        "repolens_api.api.snapshots.get_repository", lambda _s, _rid: repo_with_snap
     )
 
     async def _run_none_snap(fn: Callable[[Any], Any]) -> Any:

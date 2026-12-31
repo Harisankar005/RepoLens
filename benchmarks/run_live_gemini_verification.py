@@ -354,7 +354,7 @@ async def run_live_verification(args: argparse.Namespace) -> dict[str, Any]:
                             "sha": ITSDANGEROUS_REPO["commit_sha"],
                             "model": live_settings.embedding_model,
                             "dims": live_settings.embedding_dimensions,
-                            "cfg": live_config_version,
+                            "cfg": emb_provider.config_version,
                         },
                     )
                     .mappings()
@@ -448,7 +448,7 @@ async def run_live_verification(args: argparse.Namespace) -> dict[str, Any]:
                     query_vector=[0.1] * 768,
                     model_name=live_settings.embedding_model,
                     dimensions=768,
-                    config_version=live_config_version,
+                    config_version=emb_provider.config_version,
                     top_k=5,
                 )
         except EmbeddingNotReadyError:

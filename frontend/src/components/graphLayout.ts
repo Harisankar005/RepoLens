@@ -27,18 +27,12 @@ export function computeDeterministicGraphLayout(
   const positions = new Map<string, PositionedGraphNode>();
   if (nodes.length === 0) return positions;
 
-  const cx = GRAPH_CANVAS_WIDTH / 2;
-  const cy = GRAPH_CANVAS_HEIGHT / 2;
-
   const byDepth = new Map<number, GraphNodeItem[]>();
   for (const node of nodes) {
     const d = node.id === rootId ? 0 : Math.max(1, node.depth || 1);
-    const bucket = byDepth.get(d);
-    if (bucket) {
-      bucket.push(node);
-    } else {
-      byDepth.set(d, [node]);
-    }
+    const bucket = byDepth.get(d) ?? [];
+    bucket.push(node);
+    byDepth.set(d, bucket);
   }
 
   // Classify depth-1 nodes as incoming vs outgoing relative to root for visual clarity.
@@ -51,19 +45,9 @@ export function computeDeterministicGraphLayout(
     }
   }
 
-  const rootNodes = byDepth.get(0) ?? [nodes[0]];
-  for (const rn of rootNodes) {
-    positions.set(rn.id, {
-      node: rn,
-      x: cx,
-      y: cy,
-      shortLabel: shortenNodeLabel(rn.label),
-    });
-  }
-
-  const depths = Array.from(byDepth.keys())
-    .filter((d) => d > 0)
-    .sort((a, b) => a - b);
+  const depths = Array.from(byDepth.keys()).sort((a, b) => a - b);
+  const maxRows = Math.max(...Array.from(byDepth.values(), (bucket) => bucket.length));
+  const height = Math.max(GRAPH_CANVAS_HEIGHT, maxRows * 54 + 80);
 
   for (const d of depths) {
     const ringNodes = [...(byDepth.get(d) ?? [])].sort((a, b) => {
@@ -73,18 +57,14 @@ export function computeDeterministicGraphLayout(
         if (aDir !== bDir) return aDir - bDir;
       }
       if (a.is_external !== b.is_external) return a.is_external ? 1 : -1;
-      return a.label.localeCompare(b.label);
+      return a.label.localeCompare(b.label) || a.id.localeCompare(b.id);
     });
 
-    const count = ringNodes.length;
-    const baseRx = d === 1 ? Math.min(350, 200 + count * 3.5) : Math.min(410, 230 + (d - 1) * 110);
-    const baseRy = d === 1 ? Math.min(220, 145 + count * 2.2) : Math.min(245, 165 + (d - 1) * 65);
-
     ringNodes.forEach((n, idx) => {
-      const angle = (2 * Math.PI * idx) / Math.max(1, count) - Math.PI / 2;
-      const stagger = count > 12 ? (idx % 2 === 0 ? 1.06 : 0.84) : 1.0;
-      const x = Math.max(95, Math.min(GRAPH_CANVAS_WIDTH - 95, cx + baseRx * stagger * Math.cos(angle)));
-      const y = Math.max(40, Math.min(GRAPH_CANVAS_HEIGHT - 40, cy + baseRy * stagger * Math.sin(angle)));
+      // Distinct horizontal depth bands and padded rows accommodate all
+      // bounded labels (180px wide) and 30px-high interactive hit targets.
+      const x = 110 + depths.indexOf(d) * 220;
+      const y = height / 2 + (idx - (ringNodes.length - 1) / 2) * 54;
       positions.set(n.id, {
         node: n,
         x,
@@ -95,4 +75,13 @@ export function computeDeterministicGraphLayout(
   }
 
   return positions;
+}
+
+
+export function graphCanvasSize(positions: Map<string, PositionedGraphNode>) {
+  const values = Array.from(positions.values());
+  return {
+    width: Math.max(GRAPH_CANVAS_WIDTH, ...values.map((node) => node.x + 110)),
+    height: Math.max(GRAPH_CANVAS_HEIGHT, ...values.map((node) => node.y + 40)),
+  };
 }

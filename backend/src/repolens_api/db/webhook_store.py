@@ -828,7 +828,7 @@ def list_webhook_deliveries(
         session.scalars(
             select(WebhookDelivery)
             .where(WebhookDelivery.repository_id == repository_id)
-            .order_by(desc(WebhookDelivery.received_at))
+            .order_by(desc(WebhookDelivery.received_at), desc(WebhookDelivery.id))
             .limit(limit)
             .offset(offset)
         )

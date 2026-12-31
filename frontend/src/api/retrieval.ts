@@ -171,6 +171,8 @@ export interface ChunkDetailResponse {
   context_after: string | null;
   context_start_line: number;
   context_end_line: number;
+  context_before_end_line?: number | null;
+  context_after_start_line?: number | null;
   github_url: string;
 }
 
@@ -383,8 +385,10 @@ export async function streamAskRepository(
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
+  let terminal = false;
 
   const processFrame = (frame: string) => {
+    if (terminal) return;
     const lines = frame.split(/\r?\n/);
     let eventName = "message";
     const dataParts: string[] = [];
@@ -404,8 +408,10 @@ export async function streamAskRepository(
     } else if (eventName === "citations") {
       handlers.onCitations?.(parsed as unknown as StreamCitationsPayload);
     } else if (eventName === "done") {
+      terminal = true;
       handlers.onDone?.(parsed as unknown as StreamDonePayload);
     } else if (eventName === "error") {
+      terminal = true;
       handlers.onError?.({
         code: String(parsed.code ?? "stream_error"),
         message: String(parsed.message ?? "Streaming failed."),
@@ -413,21 +419,24 @@ export async function streamAskRepository(
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let separatorIdx = buffer.indexOf("\n\n");
-    while (separatorIdx !== -1) {
-      const rawFrame = buffer.slice(0, separatorIdx);
-      buffer = buffer.slice(separatorIdx + 2);
-      if (rawFrame.trim()) {
-        processFrame(rawFrame);
+  try {
+    while (!terminal) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let separator = /\r?\n\r?\n/.exec(buffer);
+      while (separator && !terminal) {
+        const rawFrame = buffer.slice(0, separator.index);
+        buffer = buffer.slice(separator.index + separator[0].length);
+        if (rawFrame.trim()) processFrame(rawFrame);
+        separator = /\r?\n\r?\n/.exec(buffer);
       }
-      separatorIdx = buffer.indexOf("\n\n");
     }
-  }
-  if (buffer.trim()) {
-    processFrame(buffer);
+    if (!terminal) {
+      throw new ApiRequestError("Answer stream ended before completion.", 502, "stream_incomplete");
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
 }

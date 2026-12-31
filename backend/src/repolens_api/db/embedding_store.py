@@ -12,7 +12,12 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from repolens_api.core.exceptions import ConflictError, NotFoundError, StaleAttemptError
+from repolens_api.core.exceptions import (
+    BudgetExceededError,
+    ConflictError,
+    NotFoundError,
+    StaleAttemptError,
+)
 from repolens_api.db.base import utcnow
 from repolens_api.db.models import (
     ChunkEmbedding,
@@ -339,6 +344,26 @@ def claim_embedding_job(
     job.updated_at = now
     session.flush()
     return job
+
+
+def reserve_embedding_provider_request(
+    session: Session, *, job_id: uuid.UUID, attempt_token: uuid.UUID, max_requests: int
+) -> int:
+    """Reserve one attempt durably before transport, even if it fails or is retried."""
+    job = session.scalar(select(EmbeddingJob).where(EmbeddingJob.id == job_id).with_for_update())
+    if job is None or job.status != "running" or job.attempt_token != attempt_token:
+        raise StaleAttemptError("Embedding request reservation rejected: stale attempt.")
+    if job.cancel_requested:
+        raise ConflictError("Embedding job cancelled.", code="embedding_job_cancelled")
+    if job.provider_requests >= max_requests:
+        raise BudgetExceededError(
+            "Embedding job exhausted its provider request budget (including retries).",
+            code="embedding_request_budget_exceeded",
+        )
+    job.provider_requests += 1
+    job.updated_at = utcnow()
+    session.flush()
+    return job.provider_requests
 
 
 def update_embedding_job_progress(

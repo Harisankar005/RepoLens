@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from repolens_api.ai.embeddings import (
     EmbeddingProvider,
     build_embedding_provider,
+    settings_embedding_space_version,
     validate_embedding_config,
 )
 from repolens_api.api.dependencies import (
@@ -38,9 +39,9 @@ from repolens_api.api.schemas import (
     SearchResponse,
     SearchResultItem,
 )
+from repolens_api.api.snapshots import resolve_completed_snapshot as _resolve_completed_snapshot
 from repolens_api.core.config import Settings, get_settings
 from repolens_api.core.exceptions import (
-    ConflictError,
     NotFoundError,
     RepoLensError,
     sanitize_error_message,
@@ -53,7 +54,7 @@ from repolens_api.db.embedding_store import (
     get_snapshot_embedding_state,
     request_embedding_job_cancellation,
 )
-from repolens_api.db.models import CodeChunk, IndexedFile, Repository, Snapshot
+from repolens_api.db.models import CodeChunk, IndexedFile, Snapshot
 from repolens_api.db.repository_store import get_repository
 from repolens_api.db.session import Database
 from repolens_api.rag.generator import GenerationProvider
@@ -66,42 +67,6 @@ from repolens_api.worker.queue import RedisJobQueue
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["retrieval-rag"])
-
-
-def _resolve_completed_snapshot(
-    session: Session,
-    *,
-    repo_id: uuid.UUID,
-    snapshot_id: uuid.UUID | None,
-) -> tuple[Repository, Snapshot]:
-    repo = get_repository(session, repo_id)
-    if repo is None:
-        raise NotFoundError(
-            f"Repository '{repo_id}' was not found.",
-            code="repository_not_found",
-        )
-    target_id = snapshot_id or repo.latest_snapshot_id
-    if target_id is None:
-        raise ConflictError(
-            f"Repository '{repo.owner}/{repo.name}' has no completed snapshot yet.",
-            code="snapshot_not_ready",
-            details={"repository_id": str(repo_id)},
-        )
-    snap = session.scalar(
-        select(Snapshot).where(Snapshot.id == target_id, Snapshot.repository_id == repo_id)
-    )
-    if snap is None:
-        raise NotFoundError(
-            f"Snapshot '{target_id}' was not found for repository '{repo_id}'.",
-            code="snapshot_not_found",
-        )
-    if snap.status != "completed":
-        raise ConflictError(
-            f"Snapshot '{snap.id}' is in state '{snap.status}', not 'completed'.",
-            code="snapshot_not_ready",
-            details={"snapshot_id": str(snap.id), "status": snap.status},
-        )
-    return repo, snap
 
 
 def _resolve_optional_embedding_provider(
@@ -151,7 +116,7 @@ async def trigger_repository_embedding(
             snapshot_id=snap.id,
             model_name=settings.embedding_model,
             dimensions=settings.embedding_dimensions,
-            config_version=settings.embedding_config_version,
+            config_version=settings_embedding_space_version(settings),
             max_attempts=settings.job_max_attempts,
         )
         return repo, snap, job
@@ -214,21 +179,21 @@ async def get_repository_embedding_status(
             snapshot_id=snap.id,
             model_name=settings.embedding_model,
             dimensions=settings.embedding_dimensions,
-            config_version=settings.embedding_config_version,
+            config_version=settings_embedding_space_version(settings),
         )
         latest_job = get_latest_embedding_job_for_snapshot(
             session,
             snapshot_id=snap.id,
             model_name=settings.embedding_model,
             dimensions=settings.embedding_dimensions,
-            config_version=settings.embedding_config_version,
+            config_version=settings_embedding_space_version(settings),
         )
         embedded_count = count_snapshot_embeddings(
             session,
             snapshot_id=snap.id,
             model_name=settings.embedding_model,
             dimensions=settings.embedding_dimensions,
-            config_version=settings.embedding_config_version,
+            config_version=settings_embedding_space_version(settings),
         )
         return repo, snap, state, latest_job, embedded_count
 
@@ -274,7 +239,7 @@ async def get_repository_embedding_status(
         provider_name=settings.embedding_provider,
         model_name=settings.embedding_model,
         dimensions=settings.embedding_dimensions,
-        config_version=settings.embedding_config_version,
+        config_version=settings_embedding_space_version(settings),
         total_chunks=total_chunks,
         embedded_chunks=embedded_count,
         last_error_code=state.last_error_code if state is not None else None,
@@ -639,6 +604,8 @@ async def get_chunk_detail(
         context_after=context_after,
         context_start_line=context_start_line,
         context_end_line=context_end_line,
+        context_before_end_line=before_chunk.end_line if before_chunk else None,
+        context_after_start_line=after_chunk.start_line if after_chunk else None,
         github_url=build_github_permalink(
             owner=repo.owner,
             name=repo.name,

@@ -19,6 +19,7 @@ from repolens_api.core.config import Settings
 from repolens_api.core.exceptions import StaleAttemptError, ValidationError
 from repolens_api.db.models import IndexingJob, Repository
 from repolens_api.ingestion import ClonedRepository, GitCloneError
+from repolens_api.worker import pipeline as pipeline_module
 from repolens_api.worker.pipeline import AttemptControl, IndexingPipeline, _sanitize_error
 from repolens_api.worker.queue import STREAM_KEY, QueuedMessage, RedisJobQueue
 from repolens_api.worker.runner import IndexingWorkerRunner
@@ -280,3 +281,34 @@ async def test_maintenance_runs_independently_when_all_worker_slots_occupied() -
     release_slot.set()
     await asyncio.wait_for(run_task, timeout=2.0)
     queue.ack_job.assert_awaited_once_with(msg_id)
+
+
+@pytest.mark.parametrize("base_status", ["ready", "partial", "in_progress", "missing", None])
+def test_followup_embedding_prepared_in_publication_session(
+    monkeypatch: pytest.MonkeyPatch, base_status: str | None
+) -> None:
+    settings = Settings(
+        _env_file=None, embedding_provider="deterministic_test", auto_embed_on_incremental=True
+    )
+    repo_id, base_id, snapshot_id, job_id = (uuid.uuid4() for _ in range(4))
+    session = MagicMock()
+    lookup = MagicMock(return_value=MagicMock(status=base_status) if base_status else None)
+    create = MagicMock(return_value=MagicMock(id=job_id))
+    monkeypatch.setattr(pipeline_module, "get_snapshot_embedding_state", lookup)
+    monkeypatch.setattr(pipeline_module, "create_embedding_job", create)
+    pipeline = IndexingPipeline(
+        settings=settings, db=MagicMock(), schedule_followup_embeddings=True
+    )
+    result = pipeline._prepare_followup_embedding(
+        session, repo_id=repo_id, base_id=base_id, snapshot_id=snapshot_id
+    )
+    if base_status in {"ready", "partial", "in_progress"}:
+        assert result == job_id
+        assert create.call_args.args == (session,)
+        assert create.call_args.kwargs["snapshot_id"] == snapshot_id
+        assert (
+            lookup.call_args.kwargs["config_version"] == create.call_args.kwargs["config_version"]
+        )
+    else:
+        assert result is None
+        create.assert_not_called()

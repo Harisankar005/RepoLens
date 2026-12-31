@@ -6,6 +6,10 @@ import { StatusBadge } from "./StatusBadge";
 interface RepositoryListProps {
   repositories: RepositorySummary[];
   total: number;
+  offset: number;
+  pageSize: number;
+  error: string | null;
+  onPageChange: (offset: number) => void;
   selectedRepoId: string | null;
   loading: boolean;
   actionPendingId: string | null;
@@ -18,6 +22,10 @@ interface RepositoryListProps {
 export function RepositoryList({
   repositories,
   total,
+  offset,
+  pageSize,
+  error,
+  onPageChange,
   selectedRepoId,
   loading,
   actionPendingId,
@@ -53,6 +61,7 @@ export function RepositoryList({
         </button>
       </div>
 
+      {error && <p role="alert" className="mt-4 text-sm text-rose-700 dark:text-rose-400">Repository list: {error}</p>}
       {repositories.length === 0 ? (
         <div className="surface-muted mt-5 rounded-lg p-6 text-center text-sm">
           <FolderGit2 className="text-secondary mx-auto h-7 w-7" aria-hidden="true" />
@@ -194,6 +203,19 @@ export function RepositoryList({
             );
           })}
         </ul>
+      )}
+      {total > pageSize && (
+        <nav aria-label="Repository pages" className="mt-4 flex items-center justify-between gap-3">
+          <button type="button" className="surface-muted rounded-md px-3 py-2 text-xs"
+            disabled={loading || offset === 0} onClick={() => onPageChange(Math.max(0, offset - pageSize))}>
+            Previous
+          </button>
+          <span className="text-secondary text-xs">Page {Math.floor(offset / pageSize) + 1} of {Math.ceil(total / pageSize)}</span>
+          <button type="button" className="surface-muted rounded-md px-3 py-2 text-xs"
+            disabled={loading || offset + pageSize >= total} onClick={() => onPageChange(offset + pageSize)}>
+            Next
+          </button>
+        </nav>
       )}
     </section>
   );

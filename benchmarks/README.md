@@ -145,7 +145,8 @@ Measured on Windows 11 (`Python 3.12.7`, `16` CPUs, peak process RSS `479.72 MiB
 | Post-Fix on Original 21 Annotations | 21 | 4 | 0 | 0.8400 | **1.0000** | 0.9130 | 1.0000 |
 | Post-Fix on Corrected 25 Annotations | **25** | **0** | **0** | **1.0000** | **1.0000** | **1.0000** | 1.0000 |
 | Independent 5-Lang Fixture (`graph_independent_eval.json`) | 27 | 1 | 1 | 0.9643 | 0.9643 | 0.9643 | 0.7857 |
-| Real-Repo Stratified Sample (`graph_real_sample_eval.json`, 36 edges) | 36 | 0 | 0 | 1.0000 | 1.0000 | 1.0000 | 0.7500 (`27/36` non-ambig/unres) |
+
+Real-repo stratified sample (`graph_real_sample_eval.json`): **36/36 sampled agreement**; 27/36 non-ambiguous/resolved. Predictions outside the sample are not scored, so repository-wide precision and F1 are not established.
 
 - **Audit of Original 1 FN & 5 FP**:
   - **1 FN + 1 FP (Genuine Bug Fixed)**: `import lodash from 'lodash'; lodash.trim(msg)` previously emitted `external:typescript:lodash.default` instead of `external:typescript:lodash.trim` because `default`-import member resolution evaluated `binding.imported_symbol or member`. Fixed generically in `graph/extractor.py`; also fixed qualified `inherits`/`implements` `module_specifier` in `graph/ast_hints.py` (`t.Generic`, `http.ResponseWriter`, `encoding.TextUnmarshaler`) and referenced `variable`/`constant` symbol node promotion.
@@ -235,7 +236,7 @@ Every incremental or fallback run at target commit $T$ was canonicalized across 
 | `added_and_deleted_files` | `1,886.95` | `1,932.46` | `2,592.43` | `2,697.51` | `61 / 2` (`63` total) | `120 / 4` | `4 -> 1` (`-75%`) | `0.9677` (`120` hits) | `True` / `True` |
 | `file_renames` | `1,842.25` | `1,989.56` | `2,555.55` | `2,680.53` | `61 / 1` | `120 / 2` | `4 -> 1` (`-75%`) | `0.9836` (`120` hits) | `True` / `True` |
 | `dependency_and_module_config_change` | `1,828.46` | `1,888.19` | `2,538.37` | `2,655.23` | `60 / 2` | `119 / 3` | `4 -> 1` (`-75%`) | `0.9836` (`120` hits) | `True` / `True` |
-| `no_change_update` | `1,195.57` | `1,234.96` | **`520.27`** (`2.30x`) | `533.94` | **`62 / 0`** | **`122 / 0`** | **`4 -> 0`** (`-100%`) | **`1.0000`** (`122` hits) | `True` / `True` |
+| `no_change_update` | `1,195.57` | `1,234.96` | **`520.27`** (`2.30x`) | `533.94` | **`62 / 0`** | **`122 / 0`** | **`4 -> 0`** (`-100%`) | N/A (embedding stage skipped) | `True` / `True` |
 | `non_ancestor_commit_fallback` | `1,831.72` | `1,874.45` | `2,925.07` | `2,983.78` | Fallback (`non_ancestor_commit`, effective `full`) | — | — | — | `True` / `N/A` |
 | `unavailable_shallow_history_fallback` | `1,243.23` | `1,850.73` | `2,683.52` | `3,040.12` | Fallback (`history_unavailable`, effective `full`) | — | — | — | `True` / `N/A` |
 | `cancellation_and_interrupted_update` | — | — | `15.46` (`1` run) | `15.46` | Cancelled cleanly | — | — | — | `N/A` |

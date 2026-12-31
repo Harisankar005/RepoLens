@@ -28,6 +28,7 @@ from repolens_api.api.schemas import (
     SnapshotSummary,
     SymbolItem,
 )
+from repolens_api.api.snapshots import resolve_snapshot_for_repository
 from repolens_api.core.config import Settings, get_settings
 from repolens_api.core.exceptions import NotFoundError
 from repolens_api.db.repository_store import (
@@ -35,6 +36,7 @@ from repolens_api.db.repository_store import (
     create_indexing_job,
     delete_snapshot_safely,
     get_latest_job_for_repository,
+    get_latest_jobs_for_repositories,
     get_repository,
     get_snapshot_language_distribution,
     list_pinned_snapshot_ids,
@@ -122,10 +124,11 @@ async def get_repositories(
 
     def _fetch(session):  # type: ignore[no-untyped-def]
         repos, total = list_repositories(session, limit=limit, offset=offset, search=search)
+        latest_jobs = get_latest_jobs_for_repositories(session, [repo.id for repo in repos])
         summaries = [
             RepositorySummary.from_orm_model(
                 repo,
-                latest_job=get_latest_job_for_repository(session, repo.id),
+                latest_job=latest_jobs.get(repo.id),
             )
             for repo in repos
         ]
@@ -147,6 +150,7 @@ async def get_repositories(
 )
 async def get_repository_detail(
     repo_id: uuid.UUID,
+    snapshot_id: uuid.UUID | None = Query(default=None),
     db: Database = Depends(get_database),
 ) -> RepositoryDetailResponse:
     """Return repository metadata, active/latest job, and indexed language breakdown."""
@@ -159,9 +163,10 @@ async def get_repository_detail(
                 code="repository_not_found",
             )
         latest_job = get_latest_job_for_repository(session, repo.id)
+        snapshot = resolve_snapshot_for_repository(session, repo, snapshot_id)
         lang_stats = (
-            get_snapshot_language_distribution(session, snapshot_id=repo.latest_snapshot_id)
-            if repo.latest_snapshot_id is not None
+            get_snapshot_language_distribution(session, snapshot_id=snapshot.id)
+            if snapshot is not None
             else []
         )
         return repo, latest_job, lang_stats
@@ -197,9 +202,10 @@ async def get_repository_files(
                 f"Repository '{repo_id}' was not found.",
                 code="repository_not_found",
             )
-        target_snapshot = snapshot_id or repo.latest_snapshot_id
-        if target_snapshot is None:
+        snapshot = resolve_snapshot_for_repository(session, repo, snapshot_id)
+        if snapshot is None:
             return None, [], 0
+        target_snapshot = snapshot.id
         items, total = list_snapshot_files(
             session,
             snapshot_id=target_snapshot,
@@ -245,9 +251,10 @@ async def get_repository_symbols(
                 f"Repository '{repo_id}' was not found.",
                 code="repository_not_found",
             )
-        target_snapshot = snapshot_id or repo.latest_snapshot_id
-        if target_snapshot is None:
+        snapshot = resolve_snapshot_for_repository(session, repo, snapshot_id)
+        if snapshot is None:
             return None, [], 0
+        target_snapshot = snapshot.id
         rows, total = list_snapshot_symbols(
             session,
             snapshot_id=target_snapshot,

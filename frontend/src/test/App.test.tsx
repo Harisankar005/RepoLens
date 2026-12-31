@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App";
@@ -105,7 +105,8 @@ describe("RepoLens App", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent(/Backend Connection Failed/i);
+      expect(screen.getAllByRole("alert").some((alert) => /Backend Connection Failed/i.test(alert.textContent ?? ""))).toBe(true);
+      expect(screen.getByText(/Repository list: Failed to fetch/i)).toBeInTheDocument();
     });
   });
 
@@ -1351,8 +1352,7 @@ describe("RepoLens App", () => {
           );
         }
         if (url.includes(`/api/v1/repositories/${repoId}/snapshots`)) {
-          return new Response(
-            JSON.stringify({
+          const page = {
               repository_id: repoId,
               latest_snapshot_id: snap2Id,
               items: [
@@ -1409,16 +1409,16 @@ describe("RepoLens App", () => {
                   created_at: new Date().toISOString(),
                 },
               ],
-              total: 2,
-              limit: 30,
-              offset: 0,
-            }),
-            { status: 200 },
-          );
+              total: 26,
+              limit: 25,
+              offset: url.includes("offset=25") ? 25 : 0,
+          };
+          const [latest, older] = page.items;
+          page.items = page.offset === 25 ? [older] : [latest, ...Array.from({ length: 24 }, (_, i) => ({ ...older, id: `fixture-${i}`, commit_sha: `${i}`.padStart(40, "0") }))];
+          return jsonResponse(page);
         }
         if (url.includes(`/api/v1/repositories/${repoId}/webhooks`)) {
-          return new Response(
-            JSON.stringify({
+          const page = {
               repository_id: repoId,
               items: [
                 {
@@ -1440,12 +1440,13 @@ describe("RepoLens App", () => {
                   processed_at: new Date().toISOString(),
                 },
               ],
-              total: 1,
-              limit: 20,
-              offset: 0,
-            }),
-            { status: 200 },
-          );
+              total: 26,
+              limit: 25,
+              offset: url.includes("offset=25") ? 25 : 0,
+          };
+          const first = page.items[0];
+          page.items = page.offset === 25 ? [{ ...first, id: "w26", delivery_id: "older-delivery" }] : [first, ...Array.from({ length: 24 }, (_, i) => ({ ...first, id: `webhook-${i}`, delivery_id: `delivery-${i}` }))];
+          return jsonResponse(page);
         }
         if (url.includes("/embedding-status")) {
           return new Response(
@@ -1490,10 +1491,20 @@ describe("RepoLens App", () => {
     expect(screen.getByText(/Files reused: 4/i)).toBeInTheDocument();
     expect(screen.getByText(/Embeddings cached: 10/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: /History & Webhooks \(2\)/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /History & Webhooks \(26\)/i }));
     await waitFor(() => {
       expect(screen.getByText(/deliv-12345678/i)).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: /Run Retention Cleanup/i })).toBeInTheDocument();
+    const snapshotPager = within(screen.getByRole("navigation", { name: "Snapshot history pagination" }));
+    const webhookPager = within(screen.getByRole("navigation", { name: "Webhook deliveries pagination" }));
+    fireEvent.click(snapshotPager.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "aaaaaaa" })).toBeInTheDocument());
+    expect(snapshotPager.getByRole("button", { name: "Next" })).toBeDisabled();
+    fireEvent.click(webhookPager.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(screen.getByText("older-delivery")).toBeInTheDocument());
+    fireEvent.click(snapshotPager.getByRole("button", { name: "Previous" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "bbbbbbb" })).toBeInTheDocument());
+    expect(screen.getByText("older-delivery")).toBeInTheDocument();
   });
 });

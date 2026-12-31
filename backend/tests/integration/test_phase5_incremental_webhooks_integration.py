@@ -22,7 +22,11 @@ from pydantic import SecretStr
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import func, select, text
 
-from repolens_api.ai.embeddings import DeterministicTestEmbeddingProvider
+from repolens_api.ai.embeddings import (
+    DeterministicTestEmbeddingProvider,
+    build_embedding_provider,
+    settings_embedding_space_version,
+)
 from repolens_api.api.dependencies import get_database, get_job_queue
 from repolens_api.core.config import Settings
 from repolens_api.core.exceptions import ConflictError, StaleAttemptError
@@ -342,7 +346,7 @@ async def test_incremental_equivalence_embedding_reuse_and_rag_graph_after_chang
                 snapshot_id=snap1_id,
                 model_name=settings.embedding_model,
                 dimensions=settings.embedding_dimensions,
-                config_version=settings.embedding_config_version,
+                config_version=settings_embedding_space_version(settings),
                 max_attempts=2,
             )
             claimed_e1 = claim_embedding_job(session, job_id=ejob1.id, worker_id="it-emb-1")
@@ -441,7 +445,7 @@ async def test_incremental_equivalence_embedding_reuse_and_rag_graph_after_chang
                 snapshot_id=snap2_inc_id,
                 model_name=settings.embedding_model,
                 dimensions=settings.embedding_dimensions,
-                config_version=settings.embedding_config_version,
+                config_version=settings_embedding_space_version(settings),
                 max_attempts=2,
             )
             claimed_e2 = claim_embedding_job(session, job_id=ejob2.id, worker_id="it-emb-2")
@@ -469,7 +473,7 @@ async def test_incremental_equivalence_embedding_reuse_and_rag_graph_after_chang
                 snapshot_id=snap2_full_id,
                 model_name=full_emb_settings.embedding_model,
                 dimensions=full_emb_settings.embedding_dimensions,
-                config_version=full_emb_settings.embedding_config_version,
+                config_version=settings_embedding_space_version(full_emb_settings),
                 max_attempts=2,
             )
             claimed_ef = claim_embedding_job(session, job_id=ejob_full.id, worker_id="it-emb-full")
@@ -495,7 +499,7 @@ async def test_incremental_equivalence_embedding_reuse_and_rag_graph_after_chang
                     .join(IndexedFile, CodeChunk.file_id == IndexedFile.id)
                     .where(
                         ChunkEmbedding.snapshot_id == snap2_inc_id,
-                        ChunkEmbedding.config_version == settings.embedding_config_version,
+                        ChunkEmbedding.config_version == settings_embedding_space_version(settings),
                     )
                     .order_by(IndexedFile.path, CodeChunk.chunk_index)
                 ).all()
@@ -507,7 +511,8 @@ async def test_incremental_equivalence_embedding_reuse_and_rag_graph_after_chang
                     .join(IndexedFile, CodeChunk.file_id == IndexedFile.id)
                     .where(
                         ChunkEmbedding.snapshot_id == snap2_full_id,
-                        ChunkEmbedding.config_version == full_emb_settings.embedding_config_version,
+                        ChunkEmbedding.config_version
+                        == settings_embedding_space_version(full_emb_settings),
                     )
                     .order_by(IndexedFile.path, CodeChunk.chunk_index)
                 ).all()
@@ -530,7 +535,7 @@ async def test_incremental_equivalence_embedding_reuse_and_rag_graph_after_chang
                 snapshot_id=snap2_inc_id,
                 model_name=settings.embedding_model,
                 dimensions=settings.embedding_dimensions,
-                config_version=settings.embedding_config_version,
+                config_version=settings_embedding_space_version(settings),
             )
             assert emb_state is not None and emb_state.status == "ready"
             mismatched_count = int(
@@ -548,11 +553,7 @@ async def test_incremental_equivalence_embedding_reuse_and_rag_graph_after_chang
         retriever = HybridRetriever(
             settings=settings,
             db=db,
-            embedding_provider=DeterministicTestEmbeddingProvider(
-                model_name=settings.embedding_model,
-                dimensions=settings.embedding_dimensions,
-                config_version=settings.embedding_config_version,
-            ),
+            embedding_provider=build_embedding_provider(settings),
         )
         search_res = await retriever.retrieve(
             repository_id=repo_inc_id,
@@ -1339,7 +1340,7 @@ async def test_incremental_compatibility_invalidation_and_concurrent_retention_p
                 snapshot_id=snap2_id,
                 model_name=changed_settings.embedding_model,
                 dimensions=changed_settings.embedding_dimensions,
-                config_version=changed_settings.embedding_config_version,
+                config_version=settings_embedding_space_version(changed_settings),
                 max_attempts=2,
             )
             ejob_id = ejob.id
