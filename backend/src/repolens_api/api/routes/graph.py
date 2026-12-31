@@ -6,7 +6,6 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from repolens_api.api.dependencies import get_database
@@ -22,10 +21,9 @@ from repolens_api.api.schemas import (
     GraphSummaryResponse,
     PaginatedGraphNodesResponse,
 )
+from repolens_api.api.snapshots import resolve_completed_snapshot as _resolve_completed_snapshot
 from repolens_api.core.config import Settings, get_settings
-from repolens_api.core.exceptions import ConflictError, NotFoundError, ValidationError
-from repolens_api.db.models import Repository, Snapshot
-from repolens_api.db.repository_store import get_repository
+from repolens_api.core.exceptions import ValidationError
 from repolens_api.db.session import Database
 from repolens_api.graph.analysis import (
     analyze_impact,
@@ -60,45 +58,6 @@ def _parse_edge_types(raw: list[str] | None) -> list[str] | None:
             if val not in parsed:
                 parsed.append(val)
     return parsed or None
-
-
-def _resolve_completed_snapshot(
-    session: Session,
-    *,
-    repo_id: uuid.UUID,
-    snapshot_id: uuid.UUID | None,
-) -> tuple[Repository, Snapshot]:
-    repo = get_repository(session, repo_id)
-    if repo is None:
-        raise NotFoundError(
-            f"Repository '{repo_id}' was not found.",
-            code="repository_not_found",
-        )
-    target_id = snapshot_id or repo.latest_snapshot_id
-    if target_id is None:
-        raise ConflictError(
-            f"Repository '{repo.owner}/{repo.name}' has no completed snapshot yet.",
-            code="snapshot_not_ready",
-            details={"repository_id": str(repo_id)},
-        )
-    snap = session.scalar(
-        select(Snapshot).where(
-            Snapshot.id == target_id,
-            Snapshot.repository_id == repo_id,
-        )
-    )
-    if snap is None:
-        raise NotFoundError(
-            f"Snapshot '{target_id}' was not found for repository '{repo_id}'.",
-            code="snapshot_not_found",
-        )
-    if snap.status != "completed":
-        raise ConflictError(
-            f"Snapshot '{snap.id}' is not completed (status='{snap.status}').",
-            code="snapshot_not_ready",
-            details={"snapshot_id": str(snap.id), "status": snap.status},
-        )
-    return repo, snap
 
 
 @router.get(

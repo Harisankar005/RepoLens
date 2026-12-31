@@ -8,7 +8,8 @@ import json
 import math
 import random
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -17,11 +18,21 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from repolens_api.core.config import Settings
-from repolens_api.core.exceptions import ProviderError, ValidationError, sanitize_error_message
+from repolens_api.core.exceptions import (
+    ProviderError,
+    RepoLensError,
+    ValidationError,
+    sanitize_error_message,
+)
 from repolens_api.db.embedding_store import ChunkForEmbedding
 from repolens_api.indexing.lexical import split_code_identifier
 
 EMBEDDING_INPUT_FORMAT_VERSION = "fmt-v1"
+
+# Task-local hook: worker jobs reserve a durable request before each SDK attempt.
+embedding_request_reserver: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar(
+    "embedding_request_reserver", default=None
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +101,37 @@ def resolve_document_task_type(model_name: str) -> str:
     """Return the document task type string used in cache keys for a given model."""
     spec = SUPPORTED_GEMINI_EMBEDDING_MODELS.get(model_name)
     return "RETRIEVAL_DOCUMENT" if (spec is None or spec.supports_task_type) else "none"
+
+
+def embedding_space_version(
+    *,
+    provider_name: str,
+    model_name: str,
+    dimensions: int,
+    config_version: str,
+    task_type: str,
+    input_format_version: str = EMBEDDING_INPUT_FORMAT_VERSION,
+) -> str:
+    """Derive a provider-aware storage namespace fitting the existing 64-char column.
+
+    Unscoped legacy rows are deliberately not compatible; they remain intact.
+    """
+    payload = json.dumps(
+        [provider_name, model_name, dimensions, config_version, task_type, input_format_version],
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return "sp1:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:60]
+
+
+def settings_embedding_space_version(settings: Settings) -> str:
+    return embedding_space_version(
+        provider_name=settings.embedding_provider,
+        model_name=settings.embedding_model,
+        dimensions=settings.embedding_dimensions,
+        config_version=settings.embedding_config_version,
+        task_type=resolve_document_task_type(settings.embedding_model),
+    )
 
 
 def resolve_max_input_chars(model_name: str) -> int:
@@ -324,7 +366,13 @@ class GeminiEmbeddingProvider:
         self._spec = spec
         self._model_name = model_name
         self._dimensions = dimensions
-        self._config_version = config_version
+        self._config_version = embedding_space_version(
+            provider_name=self.provider_name,
+            model_name=model_name,
+            dimensions=dimensions,
+            config_version=config_version,
+            task_type=self.document_task_type,
+        )
         self._max_batch_size = max(1, min(max_batch_size, 100)) if spec.supports_batch_list else 1
         self._semaphore = asyncio.Semaphore(max(1, max_concurrency))
         self._timeout_seconds = timeout_seconds
@@ -337,7 +385,9 @@ class GeminiEmbeddingProvider:
         else:
             self._client = genai.Client(
                 api_key=api_key,
-                http_options=genai_types.HttpOptions(timeout=timeout_ms),
+                http_options=genai_types.HttpOptions(
+                    timeout=timeout_ms, retry_options=genai_types.HttpRetryOptions(attempts=1)
+                ),
             )
 
     @property
@@ -393,6 +443,9 @@ class GeminiEmbeddingProvider:
         for attempt in range(self._max_retries + 1):
             try:
                 async with self._semaphore:
+                    reserve = embedding_request_reserver.get()
+                    if reserve is not None:
+                        await reserve()
                     return await asyncio.wait_for(
                         self._client.aio.models.embed_content(
                             model=self._model_name,
@@ -452,7 +505,7 @@ class GeminiEmbeddingProvider:
                 retry_after = _extract_retry_after_seconds(exc)
                 delay = retry_after if retry_after is not None else self._compute_backoff(attempt)
                 await asyncio.sleep(delay)
-            except ProviderError:
+            except RepoLensError:
                 raise
             except Exception as exc:
                 sanitized = sanitize_error_message(str(exc), secrets=(self._api_key,))
@@ -631,7 +684,13 @@ class DeterministicTestEmbeddingProvider:
         self._spec = spec
         self._model_name = model_name
         self._dimensions = dimensions
-        self._config_version = config_version
+        self._config_version = embedding_space_version(
+            provider_name=self.provider_name,
+            model_name=model_name,
+            dimensions=dimensions,
+            config_version=config_version,
+            task_type=self.document_task_type,
+        )
         self._max_batch_size = max(1, max_batch_size)
 
     @property

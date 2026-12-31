@@ -182,7 +182,9 @@ async def test_get_repository_detail_and_cancel_job(
 
     class _Db:
         async def run_in_session(self, fn: Callable[[Any], Any]) -> Any:
-            return fn(MagicMock())
+            session = MagicMock()
+            session.scalar.return_value = snap
+            return fn(session)
 
     fake_queue = MagicMock()
     fake_queue.set_cancel_flag = AsyncMock()
@@ -226,3 +228,48 @@ async def test_repository_not_found_returns_404(
     res = await client.get(f"/api/v1/repositories/{uuid.uuid4()}/files")
     assert res.status_code == 404
     assert res.json()["error"]["code"] == "repository_not_found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resource", ["files", "symbols"])
+async def test_repository_resources_require_completed_owned_snapshot(
+    app: FastAPI, client: AsyncClient, monkeypatch: pytest.MonkeyPatch, resource: str
+) -> None:
+    repo, _ = _make_fake_repo_and_job()
+    snap = Snapshot(id=uuid.uuid4(), repository_id=repo.id, status="completed")
+    session = MagicMock()
+
+    def resolve(stmt: Any) -> Snapshot | None:
+        # Check both filters: a snapshot ID alone must never select a foreign row.
+        params = set(stmt.compile().params.values())
+        return snap if params == {repo.id, snap.id} else None
+
+    session.scalar.side_effect = resolve
+    monkeypatch.setattr(repo_routes, "get_repository", lambda *_: repo)
+    rows = MagicMock(return_value=([], 0))
+    monkeypatch.setattr(repo_routes, f"list_snapshot_{resource}", rows)
+    app.dependency_overrides[get_database] = lambda: _FakeDatabase(lambda fn: fn(session))
+    url = f"/api/v1/repositories/{repo.id}/{resource}"
+
+    empty = await client.get(url)
+    assert empty.status_code == 200
+    assert empty.json()["snapshot_id"] is None
+    rows.assert_not_called()
+
+    foreign = await client.get(url, params={"snapshot_id": str(uuid.uuid4())})
+    assert foreign.status_code == 404
+    assert foreign.json()["error"]["code"] == "snapshot_not_found"
+    rows.assert_not_called()
+
+    snap.status = "building"
+    unfinished = await client.get(url, params={"snapshot_id": str(snap.id)})
+    assert unfinished.status_code == 409
+    rows.assert_not_called()
+
+    snap.status = "completed"
+    repo.latest_snapshot_id = snap.id
+    for params in ({}, {"snapshot_id": str(snap.id)}):
+        good = await client.get(url, params=params)
+        assert good.status_code == 200
+        assert good.json()["snapshot_id"] == str(snap.id)
+    assert rows.call_count == 2

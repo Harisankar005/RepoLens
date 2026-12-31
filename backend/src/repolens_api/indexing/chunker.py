@@ -10,7 +10,7 @@ import tree_sitter as ts
 
 from repolens_api.indexing.parser import ExtractedSymbol, ParsedAstResult, compute_line_span
 
-CHUNKER_RULES_VERSION = "chunker-v1"
+CHUNKER_RULES_VERSION = "chunker-v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,27 +148,25 @@ def _split_span_by_lines(
 
         if cur_chars > 0 and cur_chars + line_chars > max_chars:
             spans.append((cur_start, cur_end))
-            # Apply deterministic line-aligned overlap if requested (fallback text mode).
-            if overlap_chars > 0:
-                back_idx = idx - 1
-                acc = 0
-                while back_idx >= 0:
-                    b_start, b_end = line_ranges[back_idx]
-                    b_len = len(source_bytes[b_start:b_end].decode("utf-8", errors="replace"))
-                    if acc + b_len > overlap_chars:
-                        break
-                    acc += b_len
-                    back_idx -= 1
-                restart_idx = max(0, back_idx + 1)
-                if restart_idx < idx:
-                    cur_start = line_ranges[restart_idx][0]
-                    cur_end = cur_start
-                    cur_chars = 0
-                    idx = restart_idx
-                    continue
-            cur_start = l_start
+            # Keep only a suffix of the emitted span that leaves room for
+            # the next line. Never rewind the input cursor or reuse its start.
+            overlap_budget = min(overlap_chars, max_chars - line_chars)
+            back_idx = idx - 1
+            acc = 0
+            next_start = l_start
+            while back_idx >= 0 and overlap_budget > 0:
+                b_start, b_end = line_ranges[back_idx]
+                if b_start <= cur_start:
+                    break
+                b_len = len(source_bytes[b_start:b_end].decode("utf-8", errors="replace"))
+                if acc + b_len > overlap_budget:
+                    break
+                acc += b_len
+                next_start = b_start
+                back_idx -= 1
+            cur_start = next_start
             cur_end = l_end
-            cur_chars = line_chars
+            cur_chars = acc + line_chars
             idx += 1
         else:
             if cur_chars == 0:

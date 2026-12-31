@@ -18,13 +18,16 @@ from repolens_api.ai.embeddings import (
     GeminiEmbeddingProvider,
     build_embedding_cache_key,
     build_embedding_provider,
+    embedding_request_reserver,
+    embedding_space_version,
     format_chunk_for_embedding,
     format_query_for_embedding,
     l2_normalize,
+    settings_embedding_space_version,
     validate_embedding_config,
 )
 from repolens_api.core.config import Settings
-from repolens_api.core.exceptions import ProviderError, ValidationError
+from repolens_api.core.exceptions import BudgetExceededError, ProviderError, ValidationError
 from repolens_api.db.embedding_store import ChunkForEmbedding
 from repolens_api.retrieval.fusion import (
     build_github_permalink,
@@ -387,3 +390,52 @@ async def test_deterministic_test_embedding_provider_is_repeatable() -> None:
     q2 = await provider.embed_query("IndexEngine run")
     assert q1.vector == q2.vector
     assert len(q1.vector) == 768
+
+
+def test_embedding_space_is_provider_scoped_and_matches_settings() -> None:
+    settings = Settings(_env_file=None, embedding_provider="deterministic_test")
+    provider = build_embedding_provider(settings)
+    version = settings_embedding_space_version(settings)
+    assert version == provider.config_version
+    assert len(version) == 64
+    assert version != settings.embedding_config_version
+    assert version != settings_embedding_space_version(
+        settings.model_copy(update={"embedding_provider": "gemini"})
+    )
+    assert version != embedding_space_version(
+        provider_name=settings.embedding_provider,
+        model_name=settings.embedding_model,
+        dimensions=settings.embedding_dimensions,
+        config_version=settings.embedding_config_version,
+        task_type=provider.document_task_type,
+        input_format_version="changed-format",
+    )
+
+
+@pytest.mark.asyncio
+async def test_gemini_retry_cannot_bypass_request_reservation() -> None:
+    client = MagicMock()
+    client.aio.models.embed_content = AsyncMock(
+        side_effect=genai_errors.APIError(
+            code=429,
+            response_json={"error": {"message": "Rate limited", "status": "RESOURCE_EXHAUSTED"}},
+        )
+    )
+    provider = GeminiEmbeddingProvider(
+        api_key="test",
+        dimensions=128,
+        max_retries=3,
+        backoff_base_seconds=0,
+        client_factory=lambda *_: client,
+    )
+    reserve = AsyncMock(side_effect=[None, BudgetExceededError("cap")])
+    token = embedding_request_reserver.set(reserve)
+    try:
+        with pytest.raises(BudgetExceededError, match="cap"):
+            await provider.embed_documents(
+                [EmbeddingDocumentRequest(input_hash="x", text="x", title="x")]
+            )
+    finally:
+        embedding_request_reserver.reset(token)
+    assert reserve.await_count == 2
+    assert client.aio.models.embed_content.await_count == 1

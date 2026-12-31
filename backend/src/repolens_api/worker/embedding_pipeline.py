@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import uuid
@@ -14,8 +15,10 @@ from repolens_api.ai.embeddings import (
     EMBEDDING_INPUT_FORMAT_VERSION,
     EmbeddingDocumentRequest,
     EmbeddingProvider,
+    GeminiEmbeddingProvider,
     build_embedding_cache_key,
     build_embedding_provider,
+    embedding_request_reserver,
     estimate_embedding_cost_usd,
     estimate_tokens,
     format_chunk_for_embedding,
@@ -39,6 +42,7 @@ from repolens_api.db.embedding_store import (
     mark_embedding_job_completed,
     mark_embedding_job_failed_or_retry,
     persist_chunk_embeddings_batch,
+    reserve_embedding_provider_request,
     update_embedding_job_progress,
 )
 from repolens_api.db.session import Database
@@ -84,6 +88,16 @@ class EmbeddingPipeline:
         val = self._settings.gemini_api_key.get_secret_value().strip()
         return (val,) if val else ()
 
+    @staticmethod
+    def _check_deadline(attempt_control: AttemptControl | None) -> None:
+        if attempt_control is not None and attempt_control.remaining_seconds() <= 0:
+            raise ProviderError(
+                "Embedding job exceeded attempt execution deadline.",
+                code="embedding_job_timeout",
+                status_code=504,
+                retryable=True,
+            )
+
     async def execute_claimed_job(
         self,
         job_id: uuid.UUID,
@@ -106,6 +120,21 @@ class EmbeddingPipeline:
                 error_code="job_not_found",
             )
 
+        provider_requests = job.provider_requests
+        total_tokens = job.total_tokens
+
+        async def reserve_request() -> None:
+            nonlocal provider_requests
+            self._check_deadline(attempt_control)
+            provider_requests = await self._db.run_in_session(
+                lambda session: reserve_embedding_provider_request(
+                    session,
+                    job_id=job_id,
+                    attempt_token=attempt_token,
+                    max_requests=self._settings.embedding_max_requests_per_job,
+                )
+            )
+
         if attempt_control is not None and attempt_control.is_cancelled():
             await self._db.run_in_session(
                 lambda session: mark_embedding_job_cancelled(
@@ -118,12 +147,13 @@ class EmbeddingPipeline:
                 embedded_chunks=job.embedded_chunks,
                 unique_inputs=0,
                 cache_hits=0,
-                provider_requests=0,
-                total_tokens=0,
-                estimated_cost_usd=0.0,
+                provider_requests=provider_requests,
+                total_tokens=total_tokens,
+                estimated_cost_usd=estimate_embedding_cost_usd(job.model_name, total_tokens),
             )
 
         try:
+            self._check_deadline(attempt_control)
             provider = self._provider_factory(self._settings)
             if (
                 provider.model_name != job.model_name
@@ -150,6 +180,7 @@ class EmbeddingPipeline:
 
             eligible_chunks = len(missing_chunks)
             if eligible_chunks == 0:
+                self._check_deadline(attempt_control)
                 await self._db.run_in_session(
                     lambda session: mark_embedding_job_completed(
                         session,
@@ -159,9 +190,11 @@ class EmbeddingPipeline:
                         eligible_chunks=0,
                         unique_inputs=0,
                         cache_hits=0,
-                        provider_requests=0,
-                        total_tokens=0,
-                        estimated_cost_usd=0.0,
+                        provider_requests=provider_requests,
+                        total_tokens=total_tokens,
+                        estimated_cost_usd=estimate_embedding_cost_usd(
+                            job.model_name, total_tokens
+                        ),
                     )
                 )
                 return EmbeddingJobResult(
@@ -170,9 +203,9 @@ class EmbeddingPipeline:
                     embedded_chunks=total_chunks,
                     unique_inputs=0,
                     cache_hits=0,
-                    provider_requests=0,
-                    total_tokens=0,
-                    estimated_cost_usd=0.0,
+                    provider_requests=provider_requests,
+                    total_tokens=total_tokens,
+                    estimated_cost_usd=estimate_embedding_cost_usd(job.model_name, total_tokens),
                 )
 
             # Build canonical embedding inputs and deduplicate within this batch.
@@ -223,12 +256,15 @@ class EmbeddingPipeline:
             # Check request and estimated cost budgets before sending external requests.
             batch_size = max(1, provider.max_batch_size)
             planned_requests = math.ceil(len(uncached_requests) / batch_size)
-            planned_tokens = sum(estimate_tokens(req.text) for req in uncached_requests)
+            planned_tokens = total_tokens + sum(
+                estimate_tokens(req.text) for req in uncached_requests
+            )
             planned_cost = estimate_embedding_cost_usd(provider.model_name, planned_tokens)
 
-            if planned_requests > self._settings.embedding_max_requests_per_job:
+            if provider_requests + planned_requests > self._settings.embedding_max_requests_per_job:
                 raise BudgetExceededError(
-                    f"Embedding job requires {planned_requests} provider requests, exceeding "
+                    f"Embedding job requires {provider_requests + planned_requests} "
+                    "provider requests, exceeding "
                     f"configured cap ({self._settings.embedding_max_requests_per_job}).",
                     code="embedding_request_budget_exceeded",
                 )
@@ -263,9 +299,9 @@ class EmbeddingPipeline:
                     embedded_chunks=job.embedded_chunks,
                     unique_inputs=unique_inputs,
                     cache_hits=cache_hits,
-                    provider_requests=0,
-                    total_tokens=0,
-                    estimated_cost_usd=0.0,
+                    provider_requests=provider_requests,
+                    total_tokens=total_tokens,
+                    estimated_cost_usd=estimate_embedding_cost_usd(job.model_name, total_tokens),
                 )
 
             # First persist any chunks already satisfied from PostgreSQL cache.
@@ -286,6 +322,7 @@ class EmbeddingPipeline:
                 if input_hash in resolved_vectors
             ]
             if cached_rows:
+                self._check_deadline(attempt_control)
                 await self._db.run_in_session(
                     lambda session: persist_chunk_embeddings_batch(
                         session,
@@ -301,9 +338,8 @@ class EmbeddingPipeline:
                 if input_hash not in resolved_vectors:
                     chunks_by_hash.setdefault(input_hash, []).append(chunk)
 
-            provider_requests = 0
-            total_tokens = 0
-            persist_chunk_batch = max(batch_size, 32)
+            # Execute exactly the provider batches used by the budget planner.
+            persist_chunk_batch = batch_size
             for start in range(0, len(uncached_requests), persist_chunk_batch):
                 if self._redis_cancel_check(job_id) or (
                     attempt_control is not None and attempt_control.is_cancelled()
@@ -326,17 +362,52 @@ class EmbeddingPipeline:
                         ),
                     )
 
-                if attempt_control is not None and attempt_control.remaining_seconds() <= 0:
+                self._check_deadline(attempt_control)
+                sub_requests = uncached_requests[start : start + persist_chunk_batch]
+                try:
+                    async with asyncio.timeout(
+                        attempt_control.remaining_seconds() if attempt_control else None
+                    ):
+                        if isinstance(provider, GeminiEmbeddingProvider):
+                            context_token = embedding_request_reserver.set(reserve_request)
+                            try:
+                                batch_resp = await provider.embed_documents(sub_requests)
+                            finally:
+                                embedding_request_reserver.reset(context_token)
+                        else:
+                            await reserve_request()
+                            batch_resp = await provider.embed_documents(sub_requests)
+                except TimeoutError as exc:
                     raise ProviderError(
                         "Embedding job exceeded attempt execution deadline.",
                         code="embedding_job_timeout",
                         status_code=504,
                         retryable=True,
+                    ) from exc
+                self._check_deadline(attempt_control)
+                if attempt_control is not None and attempt_control.abort_reason == "stale":
+                    raise StaleAttemptError("Embedding attempt no longer owns the job.")
+                if self._redis_cancel_check(job_id) or (
+                    attempt_control is not None and attempt_control.is_cancelled()
+                ):
+                    await self._db.run_in_session(
+                        lambda session: mark_embedding_job_cancelled(
+                            session, job_id=job_id, attempt_token=attempt_token
+                        )
+                    )
+                    return EmbeddingJobResult(
+                        job_id=job_id,
+                        final_status="cancelled",
+                        embedded_chunks=job.embedded_chunks,
+                        unique_inputs=unique_inputs,
+                        cache_hits=cache_hits,
+                        provider_requests=provider_requests,
+                        total_tokens=total_tokens + batch_resp.total_tokens,
+                        estimated_cost_usd=estimate_embedding_cost_usd(
+                            provider.model_name, total_tokens + batch_resp.total_tokens
+                        ),
                     )
 
-                sub_requests = uncached_requests[start : start + persist_chunk_batch]
-                batch_resp = await provider.embed_documents(sub_requests)
-                provider_requests += batch_resp.provider_requests
                 total_tokens += batch_resp.total_tokens
 
                 rows_to_persist: list[EmbeddingPersistRow] = []
@@ -369,6 +440,7 @@ class EmbeddingPipeline:
                         rows=batch_rows,
                     )
 
+                self._check_deadline(attempt_control)
                 await self._db.run_in_session(_persist_batch)
                 running_cost = estimate_embedding_cost_usd(provider.model_name, total_tokens)
 
@@ -405,6 +477,7 @@ class EmbeddingPipeline:
                         estimated_cost_usd=running_cost,
                     )
 
+            self._check_deadline(attempt_control)
             final_cost = estimate_embedding_cost_usd(provider.model_name, total_tokens)
             await self._db.run_in_session(
                 lambda session: mark_embedding_job_completed(
@@ -455,6 +528,8 @@ class EmbeddingPipeline:
                 error_code=exc.code,
                 error_message=sanitized,
                 retryable=exc.retryable,
+                provider_requests=provider_requests,
+                total_tokens=total_tokens,
             )
         except RepoLensError as exc:
             sanitized = sanitize_error_message(exc.message, secrets=self._secrets())
@@ -464,6 +539,8 @@ class EmbeddingPipeline:
                 error_code=exc.code,
                 error_message=sanitized,
                 retryable=False,
+                provider_requests=provider_requests,
+                total_tokens=total_tokens,
             )
         except Exception as exc:
             sanitized = sanitize_error_message(str(exc), secrets=self._secrets())
@@ -477,6 +554,8 @@ class EmbeddingPipeline:
                 error_code="unexpected_embedding_error",
                 error_message=f"{type(exc).__name__}: {sanitized}",
                 retryable=True,
+                provider_requests=provider_requests,
+                total_tokens=total_tokens,
             )
 
     async def _record_failure(
@@ -487,6 +566,8 @@ class EmbeddingPipeline:
         error_code: str,
         error_message: str,
         retryable: bool,
+        provider_requests: int,
+        total_tokens: int,
     ) -> EmbeddingJobResult:
         try:
             final_status = await self._db.run_in_session(
@@ -508,8 +589,10 @@ class EmbeddingPipeline:
             embedded_chunks=0,
             unique_inputs=0,
             cache_hits=0,
-            provider_requests=0,
-            total_tokens=0,
-            estimated_cost_usd=0.0,
+            provider_requests=provider_requests,
+            total_tokens=total_tokens,
+            estimated_cost_usd=estimate_embedding_cost_usd(
+                self._settings.embedding_model, total_tokens
+            ),
             error_code=error_code,
         )

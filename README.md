@@ -30,7 +30,7 @@ flowchart LR
 5. **Versioned Hybrid Retrieval & Dependency Graph Intelligence**:
    - Two-stage code-aware lexical CTE (`tsvector` + `pg_trgm` + symbol/path boost), `pgvector` HNSW cosine search (`m=16, ef_construction=64`), and Reciprocal Rank Fusion (`k=60`).
    - PostgreSQL-backed static dependency graph (`graph_nodes` & `graph_edges` with composite snapshot/repository FKs) supporting `imports`, `calls`, `inherits`, and `implements` edges, bounded BFS traversals, shortest-path bounds (`found` vs `not_found` vs `limit_reached`), impact blast radius, and snapshot SCC cycle attribution.
-6. **Prompt-Injection-Isolated, Citation-Verified Q&A (`SSE`)**: Frames retrieved code chunks inside `<untrusted_repository_evidence>` and static graph edges inside `<untrusted_static_dependency_graph>`, validates every emitted `[E#]` citation server-side against pinned snapshot line ranges before releasing SSE streams, and abstains cleanly with `insufficient_evidence`.
+6. **Prompt-Injection-Isolated, Citation-Verified Q&A (`SSE`)**: Frames retrieved code chunks inside `<untrusted_repository_evidence>` and static graph edges inside `<untrusted_static_dependency_graph>`, validates every emitted `[E#]` citation server-side against pinned snapshot line ranges before releasing SSE streams, and abstains cleanly with `insufficient_evidence`. Structural citation coverage and provenance do not prove semantic claim support.
 
 ---
 
@@ -123,6 +123,8 @@ Copy [.env.example](.env.example) to `.env` (never commit `.env`):
 4. **Simulate a Signed Webhook Locally (Optional)**: With `REPOLENS_GITHUB_WEBHOOK_SECRET` set in `.env`, send a signed `push` payload to `POST /api/v1/webhooks/github`; inspect delivery status (`accepted`, `coalesced`, `duplicate`, `out_of_order`, `ignored`) in **History & Webhooks** and `GET /api/v1/system/metrics`.
 5. **Explore Dependencies & Citation-Backed Q&A**: Generate/verify embeddings in **Embedding Readiness**, inspect blast radius or cycles in **Dependency Graph**, run hybrid code queries in **Code Search**, and ask questions in **Ask Codebase** with clickable `[E#]` citations and line-highlighted source preview.
 
+> **Embedding compatibility after upgrading:** Embedding storage now uses a derived namespace covering provider, model, dimensions, configured version, task type and input format. Existing embeddings are preserved but intentionally excluded from the new namespace; generate embeddings for each desired snapshot again. Queued jobs from the old namespace must be replaced with new jobs. Retention protects a follow-up job's base snapshot while the job is active; ordinary cleanup can reclaim it afterward. Each worker embedding request (including provider retries and resumed job attempts) now reserves its request budget before transport. A reservation may be counted even if a crash prevents the actual call; cost estimates remain separate and are not a billing guarantee.
+
 ---
 
 ## Supported Languages & Dependency Types
@@ -147,7 +149,7 @@ All edges carry `resolution_status` (`internal`, `external`, `ambiguous`, `unres
 
 - **Canonical Source/Index & Deterministic Embedding Equivalence (`9 / 9` Source/Index Checks + `6 / 6` Embedded Vector Checks Passed, `0` Failures)**: Sorted `files`, `code_chunks`, `symbols`, `graph_nodes`, and `graph_edges` outputs matched cold `full` rebuilds identically across 8 synthetic scenarios (`62`-file polyglot corpus) and the pinned `pallets/itsdangerous` real-repo pair (`73ad98e` -> `672971d`: `42` reused / `7` reparsed files, `49` total files, `197` chunks, `169` symbols, `289` graph nodes, `463` graph edges), with `max_vector_delta = 0.0` across all 6 embedded deterministic-test scenarios.
 - **Scenario Reuse & Latency (`deterministic_test`, `5` runs/scenario on `62`-file corpus, `cold_cache` full vs. `warm_cache` incremental)**:
-  - `no_change_update`: **`2.30x`** wall-clock speedup (`1,195.57 ms` full -> **`520.27 ms`** incremental median, `533.94 ms` p95), `62/62` files & `122/122` chunks reused, `4 -> 0` embedding calls (`1.0000` cache hit).
+  - `no_change_update`: **`2.30x`** wall-clock speedup (`1,195.57 ms` full -> **`520.27 ms`** incremental median, `533.94 ms` p95), `62/62` files & `122/122` chunks reused, `4 -> 0` embedding calls (embedding stage skipped; cache lookup rate not measured).
   - Modified-file scenarios (`one_file_modification`, `multi_file_modification`, `added_and_deleted_files`, `file_renames`, `dependency_and_module_config_change`): **`93.5%–98.4%`** file reuse (`58/62`–`61/62`), **`96.7%–99.2%`** embedding cache-hit rate, and **`75%` fewer** embedding requests (`4 -> 1`). However, incremental wall-clock latency (`2,538.37–2,593.27 ms` median) was **slower** (`0.71x–0.73x`) than cold full rebuilds (`1,828.46–1,886.95 ms` median) on this small 62-file corpus due to immutable snapshot persistence, shallow Git history/diff checks, base snapshot hydration, and full resolver/SCC graph recomputation.
   - Explicit fallback scenarios: `non_ancestor_commit_fallback` verified genuine non-ancestor history (`fallback_reason="non_ancestor_commit"`, `2,925.07 ms`), and `unavailable_shallow_history_fallback` verified missing shallow base commits (`fallback_reason="history_unavailable"`, `2,683.52 ms`), both falling back cleanly to `full` with `source_index_equivalence_passed = true`.
   - `cancellation_and_interrupted_update`: stopped cleanly in `15.46 ms` with `prior_snapshot_preserved = true`.
@@ -158,7 +160,7 @@ All edges carry `resolution_status` (`internal`, `external`, `ambiguous`, `unres
 
 - **Retrieval Optimization (`held_out`, `n = 45` answerable, `deterministic_test`)**: Refactored two-stage lexical CTE reduced lexical p95 latency **`4.35x`** (`2,268.49 ms` -> `521.61 ms`) and hybrid p95 **`3.75x`** (`2,329.55 ms` -> `620.84 ms`); unanswerable abstention recall rose from `0/3` to `3/3` (`100%`, balanced accuracy `0.9667`).
 - **Live Gemini End-to-End Verification (`pallets/itsdangerous`, `gemini-embedding-001` `1536d`, `gemini-3.5-flash-lite`, `n = 20` balanced)**: **`1.0000` balanced accuracy** (`10/10` answerable, `10/10` unanswerable abstained), `1.0000` structural citation validity, `4/4` clean SSE streams, and `100%` warm cache hit (`200/200` chunks, `140.03 s` saved). Generation free-tier p95 latency reached `20.12 s`.
-- **Dependency Graph Evaluation**: `0.9643` F1 on independent 5-language eval (`27 TP / 1 FP / 1 FN`), `1.0000` F1 on 36-edge real-repo stratified sample (`27/36` resolved), and `12–93 ms` traversal medians across synthetic graphs up to `2,500` edges.
+- **Dependency Graph Evaluation**: `0.9643` F1 on independent 5-language eval (`27 TP / 1 FP / 1 FN`), 36/36 sampled agreement on AI-annotated real-repo edges (`27/36` resolved; repository-wide precision not evaluated), and `12–93 ms` traversal medians across synthetic graphs up to `2,500` edges.
 
 ---
 

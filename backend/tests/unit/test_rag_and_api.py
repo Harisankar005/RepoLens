@@ -258,7 +258,9 @@ async def test_rag_service_repairs_invalid_citations_once_and_rejects_unrepairab
     assert gen_repaired.calls == 2
 
     # Case 2: Both draft and repair fail to cite valid IDs -> downgraded to insufficient_evidence.
-    gen_bad = _ScriptedGenerator(["Unsupported claim [E99].", "Still unsupported."])
+    gen_bad = _ScriptedGenerator(
+        ["Unsupported claim [E99].", "It adds 1 [E1]. It saves the result to an external database."]
+    )
     rag2 = RagService(settings=settings, retriever=mock_retriever, generator=gen_bad)
     ans2 = await rag2.ask(
         repository_id=repo_id,
@@ -274,6 +276,8 @@ async def test_rag_service_repairs_invalid_citations_once_and_rejects_unrepairab
     assert ans2.repair_applied is True
     assert "INSUFFICIENT_EVIDENCE:" in ans2.answer
     assert gen_bad.calls == 2
+    assert "external database" not in ans2.answer
+    assert "Partial verified notes" not in ans2.answer
 
 
 @pytest.mark.asyncio
@@ -643,7 +647,11 @@ async def test_rag_abstention_categories_partial_claims_and_sse_verification_gat
 
     # SSE pipeline must never emit rejected draft text in `delta` events.
     bad_stream_gen = _ScriptedGenerator(
-        ["Hallucinated secret claim [E99].", "Still missing valid citations."]
+        [
+            "Hallucinated secret claim [E99].",
+            "BasicAuth calls BasicAuthForRealm [E1]. "
+            "It also persists rate limits in PostgreSQL pgvector.",
+        ]
     )
     rag_sse = RagService(settings=settings, retriever=mock_retriever, generator=bad_stream_gen)
     sse_events = [
@@ -660,9 +668,11 @@ async def test_rag_abstention_categories_partial_claims_and_sse_verification_gat
     ]
     streamed_deltas = "".join(ev.payload["text"] for ev in sse_events if ev.event_type == "delta")
     assert "Hallucinated secret claim" not in streamed_deltas
+    assert "persists rate limits" not in streamed_deltas
     assert "INSUFFICIENT_EVIDENCE:" in streamed_deltas
     done_ev = [ev for ev in sse_events if ev.event_type == "done"][-1]
     assert done_ev.payload["insufficient_evidence"] is True
+    assert "persists rate limits" not in done_ev.payload["answer"]
 
     # Production builder must fail closed without an API key (no silent fallback).
     from repolens_api.core.exceptions import ProviderError

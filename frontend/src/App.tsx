@@ -16,12 +16,15 @@ import { RepositoryList } from "./components/RepositoryList";
 import { SystemStatusPanel } from "./components/SystemStatusPanel";
 
 const POLL_INTERVAL_MS = 1500;
+const REPO_PAGE_SIZE = 50;
 
 export function App() {
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
   const [loadingSystem, setLoadingSystem] = useState<boolean>(true);
 
   const [repositories, setRepositories] = useState<RepositorySummary[]>([]);
+  const [repoOffset, setRepoOffset] = useState(0);
+  const [repoError, setRepoError] = useState<string | null>(null);
   const [repoTotal, setRepoTotal] = useState<number>(0);
   const [loadingRepos, setLoadingRepos] = useState<boolean>(false);
   const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
@@ -51,33 +54,39 @@ export function App() {
     async (signal?: AbortSignal, preferredRepoId?: string) => {
       setLoadingRepos(true);
       try {
-        const res = await listRepositories({ limit: 50, offset: 0 }, signal);
+        const res = await listRepositories({ limit: REPO_PAGE_SIZE, offset: repoOffset }, signal);
+        if (signal?.aborted) return;
         setRepositories(res.items);
         setRepoTotal(res.total);
+        setRepoError(null);
         setSelectedRepoId((current) => {
           const candidate = preferredRepoId ?? current;
-          if (candidate && (res.items.some((r) => r.id === candidate) || preferredRepoId)) {
+          if (candidate) {
             return candidate;
           }
           return res.items[0]?.id ?? null;
         });
       } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return;
+        if (signal?.aborted) return;
+        setRepoError(err instanceof Error ? err.message : "Repository list failed to load.");
+      } finally {
+        if (!signal?.aborted) setLoadingRepos(false);
       }
-    } finally {
-      if (!signal?.aborted) {
-        setLoadingRepos(false);
-      }
-    }
-  }, []);
+    },
+    [repoOffset],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     void loadSnapshot(controller.signal);
+    return () => controller.abort();
+  }, [loadSnapshot]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     void loadRepositories(controller.signal);
     return () => controller.abort();
-  }, [loadSnapshot, loadRepositories]);
+  }, [loadRepositories]);
 
   const hasActiveJobs = repositories.some(
     (r) => r.latest_job?.status === "queued" || r.latest_job?.status === "running",
@@ -88,15 +97,16 @@ export function App() {
       return;
     }
     const controller = new AbortController();
+    let polling = false;
     const timer = window.setInterval(() => {
+      if (polling) return;
+      polling = true;
       void (async () => {
         try {
-          const res = await listRepositories({ limit: 50, offset: 0 }, controller.signal);
-          setRepositories(res.items);
-          setRepoTotal(res.total);
-          setDetailRefreshToken((t) => t + 1);
-        } catch {
-          // Ignore transient polling errors or aborts; next tick retries.
+          await loadRepositories(controller.signal);
+          if (!controller.signal.aborted) setDetailRefreshToken((t) => t + 1);
+        } finally {
+          polling = false;
         }
       })();
     }, POLL_INTERVAL_MS);
@@ -105,7 +115,7 @@ export function App() {
       window.clearInterval(timer);
       controller.abort();
     };
-  }, [hasActiveJobs]);
+  }, [hasActiveJobs, loadRepositories]);
 
   async function handleSubmitRepo(url: string, branchOrRef?: string) {
     setSubmitting(true);
@@ -175,6 +185,10 @@ export function App() {
         <RepositoryList
           repositories={repositories}
           total={repoTotal}
+          offset={repoOffset}
+          pageSize={REPO_PAGE_SIZE}
+          error={repoError}
+          onPageChange={setRepoOffset}
           selectedRepoId={selectedRepoId}
           loading={loadingRepos}
           actionPendingId={actionPendingId}
@@ -191,7 +205,7 @@ export function App() {
         />
 
         {selectedRepoId && (
-          <RepositoryDetailPanel repoId={selectedRepoId} refreshToken={detailRefreshToken} />
+          <RepositoryDetailPanel key={selectedRepoId} repoId={selectedRepoId} refreshToken={detailRefreshToken} />
         )}
 
         <SystemStatusPanel

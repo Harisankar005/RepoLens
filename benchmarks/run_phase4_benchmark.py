@@ -674,10 +674,6 @@ def _evaluate_real_repo_stratified_sample(
                 fp_status_mismatch += 1
             missed_items.append({"expected": item, "partial_matches": [list(x) for x in same_pair]})
 
-    recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-    precision = tp / (tp + fp_status_mismatch) if (tp + fp_status_mismatch) > 0 else 0.0
-    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
-
     return {
         "annotator_type": data["annotator_type"],
         "independent_human_verified": data["independent_human_verified"],
@@ -686,9 +682,8 @@ def _evaluate_real_repo_stratified_sample(
         "tp": tp,
         "fp_status_mismatches": fp_status_mismatch,
         "fn": fn,
-        "precision": round(precision, 4),
-        "recall": round(recall, 4),
-        "f1": round(f1, 4),
+        "sample_agreement": round(tp / len(samples), 4) if samples else None,
+        "measurement_scope": "labeled sample only; repository-wide precision not measured",
         "by_resolution_status": dict(by_status_counts),
         "by_repository": dict(by_repo_counts),
         "missed_samples": missed_items,

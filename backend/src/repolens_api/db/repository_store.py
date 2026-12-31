@@ -262,9 +262,24 @@ def get_latest_job_for_repository(
     return session.scalar(
         select(IndexingJob)
         .where(IndexingJob.repository_id == repository_id)
-        .order_by(desc(IndexingJob.created_at))
+        .order_by(desc(IndexingJob.created_at), desc(IndexingJob.id))
         .limit(1)
     )
+
+
+def get_latest_jobs_for_repositories(
+    session: Session, repository_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, IndexingJob]:
+    """Fetch the latest job per repository with a single PostgreSQL DISTINCT ON query."""
+    if not repository_ids:
+        return {}
+    jobs = session.scalars(
+        select(IndexingJob)
+        .where(IndexingJob.repository_id.in_(repository_ids))
+        .distinct(IndexingJob.repository_id)
+        .order_by(IndexingJob.repository_id, desc(IndexingJob.created_at), desc(IndexingJob.id))
+    )
+    return {job.repository_id: job for job in jobs}
 
 
 def get_queued_job_for_repository(
@@ -1331,7 +1346,7 @@ def list_repositories(
     items = list(
         session.scalars(
             base_query.options(joinedload(Repository.latest_snapshot))
-            .order_by(desc(Repository.updated_at))
+            .order_by(desc(Repository.updated_at), Repository.id)
             .limit(limit)
             .offset(offset)
         )
@@ -1513,7 +1528,7 @@ def list_repository_snapshots(
         session.scalars(
             select(Snapshot)
             .where(Snapshot.repository_id == repository_id)
-            .order_by(desc(Snapshot.created_at))
+            .order_by(desc(Snapshot.created_at), desc(Snapshot.id))
             .limit(limit)
             .offset(offset)
         )
@@ -1596,6 +1611,12 @@ def _collect_protected_snapshot_ids(
         )
     ):
         protected.add(active_emb.snapshot_id)
+        # Keep the immediate base cache available until follow-up embeddings finish.
+        parent_id = session.scalar(
+            select(Snapshot.parent_snapshot_id).where(Snapshot.id == active_emb.snapshot_id)
+        )
+        if parent_id is not None:
+            protected.add(parent_id)
 
     return protected
 
@@ -1671,7 +1692,7 @@ def cleanup_repository_snapshots(
         session.scalars(
             select(Snapshot)
             .where(Snapshot.repository_id == repository_id)
-            .order_by(desc(Snapshot.created_at))
+            .order_by(desc(Snapshot.created_at), desc(Snapshot.id))
         )
     )
 

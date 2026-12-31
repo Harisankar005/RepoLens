@@ -15,7 +15,6 @@ from repolens_api.graph.rag_context import GraphRagContext, fetch_bounded_graph_
 from repolens_api.rag.citations import (
     GroundingStatus,
     VerifiedCitation,
-    strip_invalid_citations,
     validate_citations,
 )
 from repolens_api.rag.generator import GenerationProvider, GenerationUsage
@@ -235,7 +234,10 @@ class RagService:
                     break
 
         if validation.explicit_abstention:
-            cleaned = validation.cleaned_answer
+            cleaned = (
+                "INSUFFICIENT_EVIDENCE: The retrieved repository excerpts do not support "
+                "a reliable answer."
+            )
             return (
                 cleaned,
                 validation.citations,
@@ -246,16 +248,10 @@ class RagService:
             )
 
         if not validation.is_valid or len(validation.citations) == 0:
-            safe_cleaned = strip_invalid_citations(
-                validation.cleaned_answer,
-                {c.evidence_id for c in validation.citations},
-            )
             fallback_msg = (
                 "INSUFFICIENT_EVIDENCE: The model response could not be verified against "
                 "valid source citations in the retrieved repository excerpts."
             )
-            if safe_cleaned and len(validation.citations) > 0:
-                fallback_msg = f"{fallback_msg}\n\nPartial verified notes: {safe_cleaned}"
             return (
                 fallback_msg,
                 validation.citations,

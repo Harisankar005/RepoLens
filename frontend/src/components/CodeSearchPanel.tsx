@@ -1,4 +1,4 @@
-import { FormEvent, useId, useState } from "react";
+import { FormEvent, useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, ExternalLink, Eye, Loader2, Search } from "lucide-react";
 
 import {
@@ -40,13 +40,21 @@ export function CodeSearchPanel({
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [inspectedChunk, setInspectedChunk] = useState<SearchResultItem | null>(null);
 
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   const needsEmbeddings = mode === "dense" || mode === "hybrid";
   const embeddingsReady = Boolean(embeddingStatus?.embedding_ready);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!query.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
+    setResponse(null);
+    setInspectedChunk(null);
     setError(null);
     try {
       const res = await searchRepository(repoId, {
@@ -56,13 +64,18 @@ export function CodeSearchPanel({
         language: language || undefined,
         path_prefix: pathPrefix || undefined,
         snapshot_id: snapshotId ?? undefined,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted || abortRef.current !== controller) return;
       setResponse(res);
       setInspectedChunk(null);
     } catch (err) {
+      if (controller.signal.aborted || abortRef.current !== controller) return;
       setError(err instanceof Error ? err.message : "Code search failed.");
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller && !controller.signal.aborted) {
+        setLoading(false);
+        abortRef.current = null;
+      }
     }
   }
 

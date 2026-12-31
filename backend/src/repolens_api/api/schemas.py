@@ -687,6 +687,8 @@ class ChunkDetailResponse(BaseModel):
     context_after: str | None = None
     context_start_line: int
     context_end_line: int
+    context_before_end_line: int | None = None
+    context_after_start_line: int | None = None
     github_url: str
 
 

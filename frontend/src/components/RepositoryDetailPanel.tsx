@@ -50,6 +50,19 @@ interface RepositoryDetailPanelProps {
 }
 
 const PAGE_SIZE = 25;
+const HISTORY_PAGE_SIZE = 25;
+
+function HistoryPagination({ label, offset, total, pending, onPage }: {
+  label: string; offset: number; total: number; pending: boolean; onPage: (offset: number) => void;
+}) {
+  return (
+    <nav aria-label={`${label} pagination`} className="flex items-center justify-between gap-2 text-xs">
+      <button type="button" disabled={pending || offset === 0} onClick={() => onPage(Math.max(0, offset - HISTORY_PAGE_SIZE))} className="surface-muted rounded px-3 py-2 disabled:opacity-50">Previous</button>
+      <span aria-live="polite">{pending ? "Loading..." : total ? `${Math.min(offset + 1, total)}–${Math.min(offset + HISTORY_PAGE_SIZE, total)} of ${total}` : "0 records"}</span>
+      <button type="button" disabled={pending || offset + HISTORY_PAGE_SIZE >= total} onClick={() => onPage(offset + HISTORY_PAGE_SIZE)} className="surface-muted rounded px-3 py-2 disabled:opacity-50">Next</button>
+    </nav>
+  );
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -66,6 +79,14 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
   const askTabId = useId();
   const historyTabId = useId();
   const snapshotSelectId = useId();
+  const tabs = [
+    { name: "files", id: filesTabId },
+    { name: "symbols", id: symbolsTabId },
+    { name: "graph", id: graphTabId },
+    { name: "search", id: searchTabId },
+    { name: "ask", id: askTabId },
+    { name: "history", id: historyTabId },
+  ] as const;
 
   const [detail, setDetail] = useState<RepositoryDetailResponse | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -75,6 +96,12 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
 
   // Snapshot history & webhooks state
   const [snapshots, setSnapshots] = useState<SnapshotSummary[]>([]);
+  const [snapshotOffset, setSnapshotOffset] = useState(0);
+  const [snapshotTotal, setSnapshotTotal] = useState(0);
+  const [webhookOffset, setWebhookOffset] = useState(0);
+  const [webhookTotal, setWebhookTotal] = useState(0);
+  const [selectedSummary, setSelectedSummary] = useState<SnapshotSummary | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<string | null>(null);
   const [webhooks, setWebhooks] = useState<WebhookDeliveryItem[]>([]);
   const [historyActionPending, setHistoryActionPending] = useState<boolean>(false);
@@ -82,28 +109,41 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
   const [historyError, setHistoryError] = useState<string | null>(null);
 
   // Embedding status state
-  const [embeddingStatus, setEmbeddingStatus] = useState<EmbeddingStatusResponse | null>(null);
+  const [rawEmbeddingStatus, setEmbeddingStatus] = useState<EmbeddingStatusResponse | null>(null);
   const [embeddingActionPending, setEmbeddingActionPending] = useState(false);
   const [embeddingActionError, setEmbeddingActionError] = useState<string | null>(null);
 
   // Files state
-  const [files, setFiles] = useState<IndexedFileItem[]>([]);
-  const [filesTotal, setFilesTotal] = useState(0);
+  const [rawFiles, setFiles] = useState<IndexedFileItem[]>([]);
+  const [rawFilesTotal, setFilesTotal] = useState(0);
   const [filesOffset, setFilesOffset] = useState(0);
   const [fileLangFilter, setFileLangFilter] = useState("");
   const [filePrefixFilter, setFilePrefixFilter] = useState("");
 
   // Symbols state
-  const [symbols, setSymbols] = useState<SymbolItem[]>([]);
-  const [symbolsTotal, setSymbolsTotal] = useState(0);
+  const [rawSymbols, setSymbols] = useState<SymbolItem[]>([]);
+  const [rawSymbolsTotal, setSymbolsTotal] = useState(0);
   const [symbolsOffset, setSymbolsOffset] = useState(0);
   const [symbolTypeFilter, setSymbolTypeFilter] = useState("");
   const [symbolQuery, setSymbolQuery] = useState("");
+
+  const [fileSnapshot, setFileSnapshot] = useState<string | null>(null);
+  const [symbolSnapshot, setSymbolSnapshot] = useState<string | null>(null);
+  const [detailSnapshot, setDetailSnapshot] = useState<string | null>(null);
+  const currentSnapshot = selectedSnapshotId ?? detail?.repository.latest_snapshot_id ?? null;
+  const files = fileSnapshot === currentSnapshot ? rawFiles : [];
+  const filesTotal = fileSnapshot === currentSnapshot ? rawFilesTotal : 0;
+  const symbols = symbolSnapshot === currentSnapshot ? rawSymbols : [];
+  const symbolsTotal = symbolSnapshot === currentSnapshot ? rawSymbolsTotal : 0;
+  const embeddingStatus = rawEmbeddingStatus?.snapshot_id === currentSnapshot ? rawEmbeddingStatus : null;
 
   useEffect(() => {
     setFilesOffset(0);
     setSymbolsOffset(0);
     setSelectedSnapshotId(null);
+    setSelectedSummary(null);
+    setSnapshotOffset(0);
+    setWebhookOffset(0);
     setHistoryMessage(null);
     setHistoryError(null);
   }, [repoId]);
@@ -111,45 +151,49 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
   const loadDetail = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const res = await getRepositoryDetail(repoId, signal);
+        const res = await getRepositoryDetail(repoId, signal, selectedSnapshotId ?? undefined);
+        if (signal?.aborted) return;
         setDetail(res);
+        setDetailSnapshot(selectedSnapshotId ?? res.repository.latest_snapshot_id);
         setDetailError(null);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         setDetailError(err instanceof Error ? err.message : "Failed to load repository details.");
       }
     },
-    [repoId],
+    [repoId, selectedSnapshotId],
   );
 
   const loadSnapshotsAndWebhooks = useCallback(
     async (signal?: AbortSignal) => {
+      setHistoryLoading(true);
       try {
         const [snapsRes, whRes] = await Promise.all([
-          listRepositorySnapshots(repoId, { limit: 30, offset: 0 }, signal),
-          listRepositoryWebhooks(repoId, { limit: 20, offset: 0 }, signal),
+          listRepositorySnapshots(repoId, { limit: HISTORY_PAGE_SIZE, offset: snapshotOffset }, signal),
+          listRepositoryWebhooks(repoId, { limit: HISTORY_PAGE_SIZE, offset: webhookOffset }, signal),
         ]);
-        if (
-          Array.isArray(snapsRes?.items) &&
-          snapsRes.items.every((s) => typeof s?.commit_sha === "string")
-        ) {
-          setSnapshots(snapsRes.items);
-        } else {
-          setSnapshots([]);
+        if (signal?.aborted) return;
+        const snapItems = Array.isArray(snapsRes?.items) ? snapsRes.items.filter((s) => typeof s?.commit_sha === "string") : [];
+        const whItems = Array.isArray(whRes?.items) ? whRes.items.filter((w) => typeof w?.delivery_id === "string") : [];
+        const snapTotal = snapsRes?.total ?? snapItems.length;
+        const whTotal = whRes?.total ?? whItems.length;
+        setSnapshots(snapItems);
+        setWebhooks(whItems);
+        setSnapshotTotal(snapTotal);
+        setWebhookTotal(whTotal);
+        if (snapshotOffset >= snapTotal && snapshotOffset > 0) {
+          setSnapshotOffset(Math.max(0, Math.floor((snapTotal - 1) / HISTORY_PAGE_SIZE) * HISTORY_PAGE_SIZE));
         }
-        if (
-          Array.isArray(whRes?.items) &&
-          whRes.items.every((w) => typeof w?.delivery_id === "string")
-        ) {
-          setWebhooks(whRes.items);
-        } else {
-          setWebhooks([]);
+        if (webhookOffset >= whTotal && webhookOffset > 0) {
+          setWebhookOffset(Math.max(0, Math.floor((whTotal - 1) / HISTORY_PAGE_SIZE) * HISTORY_PAGE_SIZE));
         }
-      } catch {
-        // Optional endpoints when mocked in legacy unit tests.
+      } catch (err) {
+        if (!signal?.aborted) setHistoryError(err instanceof Error ? err.message : "Failed to load history.");
+      } finally {
+        if (!signal?.aborted) setHistoryLoading(false);
       }
     },
-    [repoId],
+    [repoId, snapshotOffset, webhookOffset],
   );
 
   const loadEmbeddingStatus = useCallback(
@@ -160,7 +204,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
           selectedSnapshotId ?? undefined,
           signal,
         );
-        setEmbeddingStatus(res);
+        if (!signal?.aborted) setEmbeddingStatus(res);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
       }
@@ -171,10 +215,15 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
   useEffect(() => {
     const controller = new AbortController();
     void loadDetail(controller.signal);
-    void loadSnapshotsAndWebhooks(controller.signal);
     void loadEmbeddingStatus(controller.signal);
     return () => controller.abort();
-  }, [loadDetail, loadSnapshotsAndWebhooks, loadEmbeddingStatus, refreshToken]);
+  }, [loadDetail, loadEmbeddingStatus, refreshToken]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadSnapshotsAndWebhooks(controller.signal);
+    return () => controller.abort();
+  }, [loadSnapshotsAndWebhooks, refreshToken]);
 
   const embeddingJobActive =
     embeddingStatus?.latest_job?.status === "queued" ||
@@ -295,6 +344,8 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
           },
           controller.signal,
         );
+        if (controller.signal.aborted) return;
+        setFileSnapshot(res.snapshot_id);
         setFiles(res.items);
         setFilesTotal(res.total);
       } catch (err) {
@@ -319,6 +370,8 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
           },
           controller.signal,
         );
+        if (controller.signal.aborted) return;
+        setSymbolSnapshot(res.snapshot_id);
         setSymbols(res.items);
         setSymbolsTotal(res.total);
       } catch (err) {
@@ -352,15 +405,20 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
     );
   }
 
-  const { repository, language_distribution: languages } = detail;
+  const { repository } = detail;
+  const languages = detailSnapshot === currentSnapshot ? detail.language_distribution : [];
   const selectedSnapFromHistory =
     selectedSnapshotId !== null
-      ? snapshots.find((s) => s.id === selectedSnapshotId) ?? null
+      ? snapshots.find((s) => s.id === selectedSnapshotId) ?? (selectedSummary?.id === selectedSnapshotId ? selectedSummary : null)
       : null;
-  const snap = selectedSnapFromHistory ?? repository.latest_snapshot;
+  const snap = selectedSnapshotId ? selectedSnapFromHistory : repository.latest_snapshot;
   const job = repository.latest_job;
   const totalLangFiles = languages.reduce((acc, item) => acc + item.file_count, 0);
-  const completedSnapshots = snapshots.filter((s) => s.status === "completed");
+  const completedSnapshots = [...new Map(
+    [repository.latest_snapshot, selectedSnapFromHistory, ...snapshots]
+      .filter((s): s is SnapshotSummary => s !== null && s.status === "completed")
+      .map((s) => [s.id, s]),
+  ).values()];
   const diffSummary = snap?.diff_summary_json;
 
   const indexingDurationSec =
@@ -414,6 +472,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                   value={selectedSnapshotId ?? repository.latest_snapshot_id ?? snap.id}
                   onChange={(e) => {
                     const nextVal = e.target.value;
+                    setSelectedSummary(completedSnapshots.find((s) => s.id === nextVal) ?? null);
                     setSelectedSnapshotId(
                       nextVal === repository.latest_snapshot_id ? null : nextVal,
                     );
@@ -732,6 +791,19 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             <div
               role="tablist"
               aria-label="Snapshot explorers and RAG tools"
+              onKeyDown={(event) => {
+                const index = tabs.findIndex((tab) => tab.id === (event.target as HTMLElement).id);
+                if (index < 0) return;
+                let next = index;
+                if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+                else if (event.key === "ArrowLeft") next = (index + tabs.length - 1) % tabs.length;
+                else if (event.key === "Home") next = 0;
+                else if (event.key === "End") next = tabs.length - 1;
+                else return;
+                event.preventDefault();
+                setActiveTab(tabs[next].name);
+                document.getElementById(tabs[next].id)?.focus();
+              }}
               className="flex gap-1 overflow-x-auto border-b border-current/15"
             >
               <button
@@ -739,11 +811,9 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 id={filesTabId}
                 role="tab"
                 aria-selected={activeTab === "files"}
+                tabIndex={activeTab === "files" ? 0 : -1}
+                aria-controls={`${filesTabId}-panel`}
                 onClick={() => setActiveTab("files")}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowRight") setActiveTab("symbols");
-                  if (e.key === "ArrowLeft") setActiveTab("ask");
-                }}
                 className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
                 <FileCode2 className="h-4 w-4" aria-hidden="true" />
@@ -754,11 +824,9 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 id={symbolsTabId}
                 role="tab"
                 aria-selected={activeTab === "symbols"}
+                tabIndex={activeTab === "symbols" ? 0 : -1}
+                aria-controls={`${symbolsTabId}-panel`}
                 onClick={() => setActiveTab("symbols")}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft") setActiveTab("files");
-                  if (e.key === "ArrowRight") setActiveTab("graph");
-                }}
                 className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
                 <Code2 className="h-4 w-4" aria-hidden="true" />
@@ -769,11 +837,9 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 id={graphTabId}
                 role="tab"
                 aria-selected={activeTab === "graph"}
+                tabIndex={activeTab === "graph" ? 0 : -1}
+                aria-controls={`${graphTabId}-panel`}
                 onClick={() => setActiveTab("graph")}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft") setActiveTab("symbols");
-                  if (e.key === "ArrowRight") setActiveTab("search");
-                }}
                 className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
                 <GitFork className="h-4 w-4" aria-hidden="true" />
@@ -784,11 +850,9 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 id={searchTabId}
                 role="tab"
                 aria-selected={activeTab === "search"}
+                tabIndex={activeTab === "search" ? 0 : -1}
+                aria-controls={`${searchTabId}-panel`}
                 onClick={() => setActiveTab("search")}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft") setActiveTab("graph");
-                  if (e.key === "ArrowRight") setActiveTab("ask");
-                }}
                 className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
                 <Search className="h-4 w-4" aria-hidden="true" />
@@ -799,11 +863,9 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 id={askTabId}
                 role="tab"
                 aria-selected={activeTab === "ask"}
+                tabIndex={activeTab === "ask" ? 0 : -1}
+                aria-controls={`${askTabId}-panel`}
                 onClick={() => setActiveTab("ask")}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft") setActiveTab("search");
-                  if (e.key === "ArrowRight") setActiveTab("history");
-                }}
                 className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
                 <MessageSquareText className="h-4 w-4" aria-hidden="true" />
@@ -814,20 +876,18 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                 id={historyTabId}
                 role="tab"
                 aria-selected={activeTab === "history"}
+                tabIndex={activeTab === "history" ? 0 : -1}
+                aria-controls={`${historyTabId}-panel`}
                 onClick={() => setActiveTab("history")}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft") setActiveTab("ask");
-                  if (e.key === "ArrowRight") setActiveTab("files");
-                }}
                 className="inline-flex min-h-11 flex-none items-center gap-2 px-4 py-2 text-sm font-semibold"
               >
                 <History className="h-4 w-4" aria-hidden="true" />
-                <span>History &amp; Webhooks ({snapshots.length})</span>
+                <span>History &amp; Webhooks ({snapshotTotal})</span>
               </button>
             </div>
 
             {/* Files Explorer Tab Panel */}
-            <div role="tabpanel" aria-labelledby={filesTabId} hidden={activeTab !== "files"}>
+            <div role="tabpanel" id={`${filesTabId}-panel`} aria-labelledby={filesTabId} hidden={activeTab !== "files"}>
               <div className="pt-4">
                 <div role="search">
                   <div className="mb-3 flex flex-wrap gap-3">
@@ -958,7 +1018,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             </div>
 
             {/* Symbols Explorer Tab Panel */}
-            <div role="tabpanel" aria-labelledby={symbolsTabId} hidden={activeTab !== "symbols"}>
+            <div role="tabpanel" id={`${symbolsTabId}-panel`} aria-labelledby={symbolsTabId} hidden={activeTab !== "symbols"}>
               <div className="pt-4">
                 <div role="search">
                   <div className="mb-3 flex flex-wrap gap-3">
@@ -1088,9 +1148,10 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             </div>
 
             {/* Dependency Graph Explorer Tab Panel */}
-            <div role="tabpanel" aria-labelledby={graphTabId} hidden={activeTab !== "graph"}>
+            <div role="tabpanel" id={`${graphTabId}-panel`} aria-labelledby={graphTabId} hidden={activeTab !== "graph"}>
               {activeTab === "graph" && (
                 <DependencyGraphPanel
+                  key={snap.id}
                   repoId={repoId}
                   snapshotId={snap.id}
                   languages={languages}
@@ -1100,8 +1161,9 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             </div>
 
             {/* Code Search Tab Panel */}
-            <div role="tabpanel" aria-labelledby={searchTabId} hidden={activeTab !== "search"}>
+            <div role="tabpanel" id={`${searchTabId}-panel`} aria-labelledby={searchTabId} hidden={activeTab !== "search"}>
               <CodeSearchPanel
+                  key={snap.id}
                 repoId={repoId}
                 snapshotId={snap.id}
                 languages={languages}
@@ -1110,8 +1172,9 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             </div>
 
             {/* Ask Codebase RAG Tab Panel */}
-            <div role="tabpanel" aria-labelledby={askTabId} hidden={activeTab !== "ask"}>
+            <div role="tabpanel" id={`${askTabId}-panel`} aria-labelledby={askTabId} hidden={activeTab !== "ask"}>
               <AskCodebasePanel
+                  key={snap.id}
                 repoId={repoId}
                 snapshotId={snap.id}
                 repoOwner={repository.owner}
@@ -1124,7 +1187,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
             </div>
 
             {/* Snapshot History, Retention & Webhook Deliveries Tab Panel */}
-            <div role="tabpanel" aria-labelledby={historyTabId} hidden={activeTab !== "history"}>
+            <div role="tabpanel" id={`${historyTabId}-panel`} aria-labelledby={historyTabId} hidden={activeTab !== "history"}>
               <div className="space-y-6 pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -1186,6 +1249,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setSelectedSummary(s);
                                   setSelectedSnapshotId(isActive ? null : s.id);
                                   setFilesOffset(0);
                                   setSymbolsOffset(0);
@@ -1255,11 +1319,12 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                   </table>
                 </div>
 
+                <HistoryPagination label="Snapshot history" offset={snapshotOffset} total={snapshotTotal} pending={historyLoading || historyActionPending} onPage={setSnapshotOffset} />
                 <div className="space-y-3">
                   <div>
                     <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                       <Webhook className="h-4 w-4" aria-hidden="true" />
-                      <span>GitHub Webhook Deliveries ({webhooks.length})</span>
+                      <span>GitHub Webhook Deliveries ({webhookTotal})</span>
                     </h3>
                     <p className="text-secondary text-xs">
                       Signed <code className="font-mono">POST /api/v1/webhooks/github</code>{" "}
@@ -1317,6 +1382,7 @@ export function RepositoryDetailPanel({ repoId, refreshToken }: RepositoryDetail
                       </tbody>
                     </table>
                   </div>
+                  <HistoryPagination label="Webhook deliveries" offset={webhookOffset} total={webhookTotal} pending={historyLoading || historyActionPending} onPage={setWebhookOffset} />
                 </div>
               </div>
             </div>

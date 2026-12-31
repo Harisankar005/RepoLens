@@ -32,8 +32,7 @@ import {
 import type { LanguageStat } from "../api/repositories";
 import {
   computeDeterministicGraphLayout,
-  GRAPH_CANVAS_HEIGHT,
-  GRAPH_CANVAS_WIDTH,
+  graphCanvasSize,
 } from "./graphLayout";
 
 interface DependencyGraphPanelProps {
@@ -808,7 +807,7 @@ export function DependencyGraphPanel({
               <svg
                 role="img"
                 aria-label={`Interactive dependency graph centered on ${rootNode?.label ?? "repository"} with ${graphNodes.length} nodes and ${graphEdges.length} edges`}
-                viewBox={`0 0 ${GRAPH_CANVAS_WIDTH} ${GRAPH_CANVAS_HEIGHT}`}
+                viewBox={`0 0 ${graphCanvasSize(layoutMap).width} ${graphCanvasSize(layoutMap).height}`}
                 className="h-full w-full cursor-grab active:cursor-grabbing"
                 onWheel={(e) => {
                   e.preventDefault();
@@ -858,10 +857,10 @@ export function DependencyGraphPanel({
                 </defs>
 
                 <g
-                  transform={`translate(${pan.x}, ${pan.y}) translate(${GRAPH_CANVAS_WIDTH / 2}, ${
-                    GRAPH_CANVAS_HEIGHT / 2
-                  }) scale(${zoom}) translate(${-GRAPH_CANVAS_WIDTH / 2}, ${
-                    -GRAPH_CANVAS_HEIGHT / 2
+                  transform={`translate(${pan.x}, ${pan.y}) translate(${graphCanvasSize(layoutMap).width / 2}, ${
+                    graphCanvasSize(layoutMap).height / 2
+                  }) scale(${zoom}) translate(${-graphCanvasSize(layoutMap).width / 2}, ${
+                    -graphCanvasSize(layoutMap).height / 2
                   })`}
                 >
                   {/* Edges */}

@@ -300,8 +300,10 @@ export async function listRepositories(
 export async function getRepositoryDetail(
   repoId: string,
   signal?: AbortSignal,
+  snapshotId?: string,
 ): Promise<RepositoryDetailResponse> {
-  const res = await fetch(`${baseUrl()}/api/v1/repositories/${encodeURIComponent(repoId)}`, {
+  const query = snapshotId ? `?snapshot_id=${encodeURIComponent(snapshotId)}` : "";
+  const res = await fetch(`${baseUrl()}/api/v1/repositories/${encodeURIComponent(repoId)}${query}`, {
     signal,
   });
   return parseJsonOrThrow<RepositoryDetailResponse>(res);
