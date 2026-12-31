@@ -1,3 +1,22 @@
+# RepoLens Release Notes — `v1.0.1`
+
+## Remediation patch
+
+This patch incorporates [PR #5](https://github.com/Harisankar005/RepoLens/pull/5), the v1.0.0 code-review remediation.
+
+- Harden snapshot ownership and historical selection, chunk progress, citations, streaming responses, embedding budgets and deadlines.
+- Scope embedding storage by provider/model/version, schedule incremental follow-up work before retention, and make Redis acknowledgement atomic.
+- Improve repository/history pagination, graph layout, keyboard accessibility, Docker Compose configuration and benchmark reporting.
+
+## Upgrade and verification
+
+- Existing unscoped embeddings are retained but not reused in the new namespace. Regenerate embeddings for desired snapshots and replace old queued embedding jobs.
+- Retry budget reservations are conservative. Estimated costs are not billing guarantees.
+- PR #5 passed all six GitHub checks. Local remediation verification included 172 backend tests, 13 frontend tests and three Playwright tests; 14 non-blocking Alembic deprecation warnings were reported.
+- No new live Gemini run or performance benchmark was performed for the remediation; earlier benchmark results must not be treated as patch measurements.
+
+---
+
 # RepoLens Release Notes — `v1.0.0`
 
 > [!NOTE]
